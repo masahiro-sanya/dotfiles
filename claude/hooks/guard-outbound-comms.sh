@@ -397,29 +397,63 @@ slack_mention_allowed() {
     [ -n "${_sma_toks}" ] || return 1
 
     _sma_chan_ok=1
+    # glob は止める。形の検査だけでは、C* や h* がカレントディレクトリの C0XXXX・here 等の
+    # ファイル名に展開されたときに許可側へ倒れるのを防げない
+    case "$-" in *f*) _sma_glob_was_off=1 ;; *) _sma_glob_was_off=0; set -f ;; esac
+    _sma_ret=0
     for _sma_c in ${OUTBOUND_SLACK_MENTION_ALLOW_CHANNELS}; do
-        # チャンネル ID の形をしていない項目は無視する。設定ミスや、未クォート展開での
-        # glob 展開でファイル名が紛れ込んでも許可側に倒れないようにするため
+        # チャンネル ID の形をしていない項目は無視する（設定ミスで許可側に倒れないように）
         printf '%s' "${_sma_c}" | /usr/bin/grep -qE '^C[A-Z0-9]{4,}$' || continue
         [ "${_sma_c}" = "${_sma_ch}" ] && _sma_chan_ok=0
     done
-    [ "${_sma_chan_ok}" = 0 ] || return 1
+    [ "${_sma_chan_ok}" = 0 ] || _sma_ret=1
 
     # 1 つでも許可リスト外があれば全体をブロックする（@here と個人宛の混在を通さない）
-    for _sma_t in ${_sma_toks}; do
-        _sma_tok_ok=1
-        for _sma_a in ${OUTBOUND_SLACK_MENTION_ALLOW_MENTIONS}; do
-            # 許可リストに user / plain / unknown 等を書かれても効かせない
-            printf '%s' "${_sma_a}" \
-                | /usr/bin/grep -qE '^(here|channel|everyone|subteam\^[A-Za-z0-9]+)$' || continue
-            [ "${_sma_t}" = "${_sma_a}" ] && _sma_tok_ok=0
+    if [ "${_sma_ret}" = 0 ]; then
+        for _sma_t in ${_sma_toks}; do
+            _sma_tok_ok=1
+            for _sma_a in ${OUTBOUND_SLACK_MENTION_ALLOW_MENTIONS}; do
+                # 許可リストに user / plain / unknown 等を書かれても効かせない
+                printf '%s' "${_sma_a}" \
+                    | /usr/bin/grep -qE '^(here|channel|everyone|subteam\^[A-Za-z0-9]+)$' || continue
+                [ "${_sma_t}" = "${_sma_a}" ] && _sma_tok_ok=0
+            done
+            [ "${_sma_tok_ok}" = 0 ] || { _sma_ret=1; break; }
         done
-        [ "${_sma_tok_ok}" = 0 ] || return 1
-    done
+    fi
+    [ "${_sma_glob_was_off}" = 1 ] || set +f
+    [ "${_sma_ret}" = 0 ] || return 1
 
     # 緩めた分がどこで使われたかを追えるように、通した回も記録する
     log_hit 'slack-mention-allowlisted' "channel=${_sma_ch}"
     return 0
+}
+
+# ---- 自分宛ての DM ----
+# 自分のユーザー ID（U…）と、自分宛ての DM チャンネル ID（D…）を空白区切りで置く。
+# 自分宛ての DM は他人に届かないので、送信・下書き・予約を承認なしで通す。
+# 他人の ID を書くとその人への DM が素通りするので、雛形にも自分の分だけと書く。
+# 実値はメンションの許可リストと同じローカルファイルに置く（公開リポに社内 ID を載せない）。
+OUTBOUND_SLACK_SELF_DM="${OUTBOUND_SLACK_SELF_DM:-}"
+
+# 自分宛ての DM なら return 0。$1=channel_id
+slack_self_dm() {
+    [ -n "${OUTBOUND_SLACK_SELF_DM}" ] \
+        || OUTBOUND_SLACK_SELF_DM="$(read_allowlist_key OUTBOUND_SLACK_SELF_DM)"
+    [ -n "${OUTBOUND_SLACK_SELF_DM}" ] || return 1
+    # 未クォート展開で空白区切りにするが、glob は止める。止めないと D* のような項目が
+    # カレントディレクトリの D0OTHER1 等のファイル名に展開され、形の検査も通って
+    # 他人宛ての DM が素通りする
+    _ssd_ok=1
+    case "$-" in *f*) _ssd_glob_was_off=1 ;; *) _ssd_glob_was_off=0; set -f ;; esac
+    for _ssd in ${OUTBOUND_SLACK_SELF_DM}; do
+        # DM の宛先の形をしていない項目は無視する（* や C… の書き間違いで、
+        # チャンネル投稿まで素通りさせないため）
+        printf '%s' "${_ssd}" | /usr/bin/grep -qE '^[UWD][A-Z0-9]{4,}$' || continue
+        [ "${_ssd}" = "$1" ] && _ssd_ok=0
+    done
+    [ "${_ssd_glob_was_off}" = 1 ] || set +f
+    return "${_ssd_ok}"
 }
 
 # ---- 判定: MCP ツール ----
@@ -433,10 +467,6 @@ classify_mcp() {
         # DM 判定: channel_id にユーザー ID（U/W 始まり）や DM チャンネル ID（D 始まり）を
         # 渡すと本人への直接送信になる。チャンネル ID（C 始まり）は対象外。
         _chan="$(printf '%s' "${_in}" | /usr/bin/jq -r '.tool_input.channel_id // empty' 2>/dev/null)"
-        if printf '%s\n' "${_chan}" | /usr/bin/grep -qE '^[UWD][A-Z0-9]{4,}$'; then
-            printf 'slack-dm\tSlack の DM は相手に直接届きます。宛先と本文をユーザーに提示して承認を得てください。\n'
-            return 0
-        fi
         # メンション判定: 本文キー名（message）に依存すると、キーが変わったとき
         # メンション付きが素通りする＝送信側に倒れる。tool_input 内の全文字列を対象にする。
         _text="$(printf '%s' "${_in}" | /usr/bin/jq -r '[.tool_input | .. | strings] | join(" ")' 2>/dev/null)"
@@ -445,6 +475,15 @@ classify_mcp() {
         # トークン化し、1 つでも拾えたらメンションありとみなす。検知と許可判定で
         # 別の正規表現を持たないこと自体が、片方だけ取りこぼす事故を防いでいる。
         _toks="$(slack_mention_tokens "${_text}")"
+        if printf '%s\n' "${_chan}" | /usr/bin/grep -qE '^[UWD][A-Z0-9]{4,}$'; then
+            # 自分宛ての DM でも、本文で人を呼んでいれば止める（呼ばれた人に通知が飛びうる）
+            if [ -z "${_toks}" ] && slack_self_dm "${_chan}"; then
+                log_hit 'slack-self-dm-allowlisted' "tool=${_tool} channel=${_chan}"
+                return 1
+            fi
+            printf 'slack-dm\tSlack の DM は相手に直接届きます。宛先と本文をユーザーに提示して承認を得てください。\n'
+            return 0
+        fi
         if [ -n "${_toks}" ]; then
             # 許可チャンネル × 許可メンション形の組に収まるものだけ素通しにする
             slack_mention_allowed "${_chan}" "${_toks}" && return 1
@@ -486,7 +525,9 @@ fi
 case "${tool}" in
     mcp__*)
         if hit="$(classify_mcp "${tool}" "${input}")"; then
-            decide "${hit}" "tool=${tool}"
+            # 宛先も残す。残さないと、止めた・通した DM が誰宛てだったかを後から追えない
+            _mcp_ch="$(printf '%s' "${input}" | /usr/bin/jq -r '.tool_input.channel_id // empty' 2>/dev/null)"
+            decide "${hit}" "tool=${tool}${_mcp_ch:+ channel=${_mcp_ch}}"
         fi
         exit 0
         ;;
