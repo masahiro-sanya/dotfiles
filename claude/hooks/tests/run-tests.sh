@@ -22,8 +22,8 @@ unset _v
 
 # Slack メンション許可リストを継いだまま走ると、「既定は空＝全部ブロック」を前提にした
 # テストが、実チャンネル ID と衝突した瞬間に黙って通過側へ倒れる。各テストが自前で
-# export するので、ここでは必ず空から始める。
-unset OUTBOUND_SLACK_MENTION_ALLOW_CHANNELS OUTBOUND_SLACK_MENTION_ALLOW_MENTIONS
+# export するので、ここでは必ず空から始める。自分宛て DM の ID も同じ理由で空にする。
+unset OUTBOUND_SLACK_MENTION_ALLOW_CHANNELS OUTBOUND_SLACK_MENTION_ALLOW_MENTIONS OUTBOUND_SLACK_SELF_DM
 
 HOOKS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMP_ROOT="$(mktemp -d)"
@@ -599,6 +599,47 @@ assert 2 guard-outbound-comms.sh "許可リストに DM チャンネルを書い
 export OUTBOUND_ALLOWLIST_FILE="${ALLOWLIST_FILE_ORIG}"
 assert 2 guard-outbound-comms.sh "許可リストのファイルが無ければ全部ブロック" "$(oc_slack "${SLACK_SEND}" "C0FROMFILE" "<!subteam^S0ONCALL> 告知")"
 
+# 自分宛ての DM: 自分の ID に合う宛先だけ、メンションが無ければ承認なしで通す
+SLACK_DRAFT="mcp__plugin_slack_slack__slack_send_message_draft"
+SLACK_SCHED="mcp__plugin_slack_slack__slack_schedule_message"
+export OUTBOUND_ALLOWLIST_FILE="${TMP_ROOT}/allowlist.env"
+cat > "${OUTBOUND_ALLOWLIST_FILE}" <<'ALLOWEOF'
+OUTBOUND_SLACK_SELF_DM="U0SELF01 D0SELF01"
+ALLOWEOF
+assert 0 guard-outbound-comms.sh "自分のユーザー ID 宛ての下書きは通す" "$(oc_slack "${SLACK_DRAFT}" "U0SELF01" "依頼文の下書き")"
+assert 0 guard-outbound-comms.sh "自分宛て DM チャンネルへの下書きは通す" "$(oc_slack "${SLACK_DRAFT}" "D0SELF01" "依頼文の下書き")"
+assert 0 guard-outbound-comms.sh "自分宛て DM への送信は通す" "$(oc_slack "${SLACK_SEND}" "D0SELF01" "メモ")"
+assert 0 guard-outbound-comms.sh "自分宛て DM への予約は通す" "$(oc_slack "${SLACK_SCHED}" "U0SELF01" "リマインド")"
+assert 2 guard-outbound-comms.sh "他人のユーザー ID 宛ての下書きはブロック" "$(oc_slack "${SLACK_DRAFT}" "U0OTHER1" "依頼文の下書き")"
+assert 2 guard-outbound-comms.sh "他人の DM チャンネルへの下書きはブロック" "$(oc_slack "${SLACK_DRAFT}" "D0OTHER1" "依頼文の下書き")"
+assert 2 guard-outbound-comms.sh "自分宛て DM でも個人宛メンションがあればブロック" "$(oc_slack "${SLACK_DRAFT}" "D0SELF01" "<@U0OTHER1> 確認お願いします")"
+assert 2 guard-outbound-comms.sh "自分宛て DM でも素の @名前 があればブロック" "$(oc_slack "${SLACK_SEND}" "U0SELF01" "@masahiro 見て")"
+assert 0 guard-outbound-comms.sh "自分の ID を書いてもチャンネル投稿の判定は変わらない" "$(oc_slack "${SLACK_SEND}" "C012345" "デプロイ完了")"
+cat > "${OUTBOUND_ALLOWLIST_FILE}" <<'ALLOWEOF'
+OUTBOUND_SLACK_SELF_DM="* C012345 d0self01"
+ALLOWEOF
+# glob が効くと * や D* がカレントディレクトリのファイル名に展開される。DM の宛先の形をした
+# ファイルを置いたディレクトリで流し、展開されていないことを確かめる
+GLOB_DIR="${TMP_ROOT}/glob-dir"
+mkdir -p "${GLOB_DIR}"
+: > "${GLOB_DIR}/D0OTHER1"
+: > "${GLOB_DIR}/C0GLOB01"
+: > "${GLOB_DIR}/here"
+assert 2 guard-outbound-comms.sh "自分宛ての欄の * は DM の宛先として効かない" "$(oc_slack "${SLACK_DRAFT}" "D0OTHER1" "x")" "${GLOB_DIR}"
+export OUTBOUND_SLACK_SELF_DM="D*"
+assert 2 guard-outbound-comms.sh "自分宛ての欄の D* は同名ファイルがあっても展開されない" "$(oc_slack "${SLACK_SEND}" "D0OTHER1" "x")" "${GLOB_DIR}"
+unset OUTBOUND_SLACK_SELF_DM
+export OUTBOUND_SLACK_MENTION_ALLOW_CHANNELS="C*" OUTBOUND_SLACK_MENTION_ALLOW_MENTIONS="h*"
+assert 2 guard-outbound-comms.sh "メンション許可の C* / h* は同名ファイルがあっても展開されない" "$(oc_slack "${SLACK_SEND}" "C0GLOB01" "<!here> 告知")" "${GLOB_DIR}"
+unset OUTBOUND_SLACK_MENTION_ALLOW_CHANNELS OUTBOUND_SLACK_MENTION_ALLOW_MENTIONS
+assert 2 guard-outbound-comms.sh "自分宛ての欄に C… を書いてもチャンネルの @here は通らない" "$(oc_slack "${SLACK_SEND}" "C012345" "<!here> 告知")"
+assert 2 guard-outbound-comms.sh "自分宛ての欄の小文字の ID は効かない" "$(oc_slack "${SLACK_DRAFT}" "D0SELF01" "x")"
+export OUTBOUND_SLACK_SELF_DM="U0ENVSELF"
+assert 0 guard-outbound-comms.sh "環境変数の自分宛て ID は通す" "$(oc_slack "${SLACK_DRAFT}" "U0ENVSELF" "x")"
+unset OUTBOUND_SLACK_SELF_DM
+export OUTBOUND_ALLOWLIST_FILE="${ALLOWLIST_FILE_ORIG}"
+assert 2 guard-outbound-comms.sh "自分宛ての設定が無ければ DM の下書きは従来どおりブロック" "$(oc_slack "${SLACK_DRAFT}" "U0SELF01" "依頼文の下書き")"
+
 assert 0 guard-outbound-comms.sh "壊れた JSON は fail-open" "{broken json"
 
 # 承認マーカー: 1回で消費され、期限切れは無効
@@ -664,6 +705,10 @@ check_logged "レビューゲートブロックを記録する" "review-gate-blo
 check_logged "対人送信ブロックを記録する" "gh-pr-issue-write-blocked" guard-outbound-comms.sh "$(oc_bash "gh pr comment 1 --body x")"
 check_logged "Slack メンションブロックを記録する" "slack-mention-blocked" guard-outbound-comms.sh "$(oc_slack "${SLACK_SEND}" "C012345" "<!here> x")"
 check_logged "Slack DM ブロックを記録する" "slack-dm-blocked" guard-outbound-comms.sh "$(oc_slack "${SLACK_SEND}" "U0123456" "x")"
+check_logged "止めた DM の宛先を記録する" "slack-dm-blocked.*channel=U0123456" guard-outbound-comms.sh "$(oc_slack "${SLACK_SEND}" "U0123456" "x")"
+export OUTBOUND_SLACK_SELF_DM="U0SELF01"
+check_logged "通した自分宛て DM を記録する" "slack-self-dm-allowlisted.*channel=U0SELF01" guard-outbound-comms.sh "$(oc_slack "${SLACK_SEND}" "U0SELF01" "x")"
+unset OUTBOUND_SLACK_SELF_DM
 check_not_logged "gh pr view は記録しない" guard-outbound-comms.sh "$(oc_bash "gh pr view 1")"
 check_not_logged "メンションなしの投稿は記録しない" guard-outbound-comms.sh "$(oc_slack "${SLACK_SEND}" "C012345" "デプロイ完了")"
 
