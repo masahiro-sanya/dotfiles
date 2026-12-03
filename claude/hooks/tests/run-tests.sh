@@ -1452,6 +1452,80 @@ if [ "$(printf '%s' "${JA_OUT}" | jq -r '.hookSpecificOutput.additionalContext' 
 else
     FAIL=$((FAIL + 1)); echo "  NG: 上限が数値でなければ既定の上限で出す (${JA_OUT})"
 fi
+echo "== nudge-delegate.sh =="
+export DELEGATE_NUDGE_STATE_DIR="${TMP_ROOT}/delegate-nudge"
+nd_read() { printf '{"session_id":"%s","prompt_id":"%s","tool_name":"%s","tool_input":{}}' "$1" "$2" "$3"; }
+nd_edit() { printf '{"session_id":"%s","prompt_id":"%s","scratchpad_dir":"/sp/x","tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$1" "$2" "$3"; }
+NDR="mcp__plugin_slack_slack__slack_read_channel"
+assert 0 nudge-delegate.sh "agent_id 付きの read は何回でも通す" \
+    '{"session_id":"a","prompt_id":"p","agent_id":"ag","tool_name":"'"${NDR}"'","tool_input":{}}'
+assert 0 nudge-delegate.sh "agent_id 付きの read（2回目）も通す" \
+    '{"session_id":"a","prompt_id":"p","agent_id":"ag","tool_name":"'"${NDR}"'","tool_input":{}}'
+assert 0 nudge-delegate.sh "prompt_id 無しは通す" \
+    '{"session_id":"b","tool_name":"'"${NDR}"'","tool_input":{}}'
+for _i in 1 2 3; do
+    assert 0 nudge-delegate.sh "read ${_i} 回目は通す" "$(nd_read c p1 "${NDR}")"
+done
+assert 2 nudge-delegate.sh "read 4 回目は止める" "$(nd_read c p1 "${NDR}")"
+assert 0 nudge-delegate.sh "read 5 回目（出し直し）は通す" "$(nd_read c p1 "${NDR}")"
+assert 0 nudge-delegate.sh "新しい prompt の 1 回目はカウントがリセットされる" "$(nd_read c p2 "${NDR}")"
+assert 0 nudge-delegate.sh "新しい prompt の 2 回目" "$(nd_read c p2 "${NDR}")"
+assert 0 nudge-delegate.sh "新しい prompt の 3 回目" "$(nd_read c p2 "${NDR}")"
+assert 2 nudge-delegate.sh "新しい prompt の 4 回目でまた止める" "$(nd_read c p2 "${NDR}")"
+for _i in 1 2 3 4 5; do
+    assert 0 nudge-delegate.sh "slack_send_message は数えない (${_i})" "$(nd_read d p "mcp__plugin_slack_slack__slack_send_message")"
+    assert 0 nudge-delegate.sh "notion-update-page は数えない (${_i})" "$(nd_read d p "mcp__notion__notion-update-page")"
+done
+for _i in 1 2 3; do
+    assert 0 nudge-delegate.sh "notion-fetch ${_i} 回目は通す" "$(nd_read n p "mcp__notion__notion-fetch")"
+done
+assert 2 nudge-delegate.sh "notion-fetch 4 回目は止める" "$(nd_read n p "mcp__notion__notion-fetch")"
+for _f in /r/a.md /home/u/.claude/projects/x/memory/m.go /sp/x/tool.go /tmp/q.go /private/tmp/q.go /home/u/.claude/pending-cmd/s.sh /home/u/.claude/plans/p.go; do
+    for _i in 1 2 3 4 5 6 7; do
+        assert 0 nudge-delegate.sh "除外パスは数えない: ${_f} (${_i})" "$(nd_edit e p "${_f}")"
+    done
+done
+assert 0 nudge-delegate.sh "異なるコードファイル 1 つ目" "$(nd_edit f p /r/a.go)"
+assert 0 nudge-delegate.sh "異なるコードファイル 2 つ目" "$(nd_edit f p /r/b.go)"
+assert 2 nudge-delegate.sh "異なるコードファイル 3 つ目で止める" "$(nd_edit f p /r/c.go)"
+assert 0 nudge-delegate.sh "出し直しは通す" "$(nd_edit f p /r/c.go)"
+for _i in 1 2 3 4 5; do
+    assert 0 nudge-delegate.sh "同じファイル ${_i} 回目は通す" "$(nd_edit g p /r/same.go)"
+done
+assert 2 nudge-delegate.sh "同じファイル 6 回目で止める" "$(nd_edit g p /r/same.go)"
+command rm -f "${GUARD_HITS_LOG}"
+printf '%s' "$(nd_edit h p /r/a.go)" | bash "${HOOKS_DIR}/nudge-delegate.sh" >/dev/null 2>&1
+printf '%s' "$(nd_edit h p /r/b.go)" | bash "${HOOKS_DIR}/nudge-delegate.sh" >/dev/null 2>&1
+printf '%s' "$(nd_edit h p /r/c.go)" | bash "${HOOKS_DIR}/nudge-delegate.sh" >/dev/null 2>&1
+if [ -f "${GUARD_HITS_LOG}" ] && /usr/bin/grep -q 'delegate-edit-nudged' "${GUARD_HITS_LOG}" && /usr/bin/grep -q '/r/c.go' "${GUARD_HITS_LOG}"; then
+    PASS=$((PASS + 1)); echo "  ok: 止めたら guard-hits.log に記録する"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: 止めたら guard-hits.log に記録する"
+fi
+for _i in 1 2 3; do
+    printf '%s' "$(nd_read par p "${NDR}")" | bash "${HOOKS_DIR}/nudge-delegate.sh" >/dev/null 2>&1
+done
+ND_RC="${TMP_ROOT}/nd-par-rc"
+for _i in 1 2 3 4; do
+    ( printf '%s' "$(nd_read par p "${NDR}")" | bash "${HOOKS_DIR}/nudge-delegate.sh" >/dev/null 2>&1; echo $? >> "${ND_RC}" ) &
+done
+wait
+if [ "$(/usr/bin/grep -c '^2$' "${ND_RC}")" = "1" ]; then
+    PASS=$((PASS + 1)); echo "  ok: 並列 4 本の read は 1 本だけ止める"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: 並列 4 本の read は 1 本だけ止める ($(/usr/bin/tr '\n' ' ' < "${ND_RC}"))"
+fi
+mkdir -p "${DELEGATE_NUDGE_STATE_DIR}/stale.lock"
+/usr/bin/touch -t 202001010000 "${DELEGATE_NUDGE_STATE_DIR}/stale.lock"
+assert 0 nudge-delegate.sh "古いロックが残っていても通す" "$(nd_read stale p "${NDR}")"
+if [ ! -d "${DELEGATE_NUDGE_STATE_DIR}/stale.lock" ]; then
+    PASS=$((PASS + 1)); echo "  ok: 古いロックを片付ける"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: 古いロックを片付ける"
+fi
+assert 0 nudge-delegate.sh "壊れた JSON は fail-open" "{broken json"
+unset DELEGATE_NUDGE_STATE_DIR
+
 echo ""
 echo "PASS: ${PASS} / FAIL: ${FAIL}"
 [ "${FAIL}" -eq 0 ] || exit 1
