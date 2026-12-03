@@ -72,6 +72,11 @@
             "type": "command",
             "command": "bash ~/.claude/hooks/guard-outbound-comms.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "if [ -f ~/.claude/hooks/nudge-delegate.sh ]; then bash ~/.claude/hooks/nudge-delegate.sh; fi",
+            "timeout": 5
           }
         ]
       },
@@ -101,6 +106,16 @@
           {
             "type": "command",
             "command": "bash ~/.claude/hooks/guard-test-skip.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -f ~/.claude/hooks/nudge-delegate.sh ]; then bash ~/.claude/hooks/nudge-delegate.sh; fi",
             "timeout": 5
           }
         ]
