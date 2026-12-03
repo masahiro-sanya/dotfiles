@@ -94,7 +94,14 @@ while [ "${_try}" -lt 40 ]; do
     fi
     _try=$((_try + 1))
     if [ "${_try}" -eq 1 ]; then
-        _lock_mtime="$(/usr/bin/stat -f %m "${lock_dir}" 2>/dev/null || echo '')"
+        # BSD（macOS）の stat -f %m、無ければ GNU の stat -c %Y。GNU の stat -f は別の意味で
+        # ゴミを出すので、1 つずつ試して数字だけ受け取る（算術エラーで落ちない）
+        _lock_mtime="$(/usr/bin/stat -f %m "${lock_dir}" 2>/dev/null)" || _lock_mtime=''
+        case "${_lock_mtime}" in ''|*[!0-9]*)
+            _lock_mtime="$(stat -c %Y "${lock_dir}" 2>/dev/null)" || _lock_mtime=''
+            case "${_lock_mtime}" in ''|*[!0-9]*) _lock_mtime='' ;; esac
+            ;;
+        esac
         if [ -n "${_lock_mtime}" ] && [ $(( $(date +%s) - _lock_mtime )) -gt 10 ]; then
             rmdir "${lock_dir}" 2>/dev/null || true
             continue
