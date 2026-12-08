@@ -5,7 +5,7 @@
 #
 # ブロックする:
 #   - GitHub のコメント・レビュー返信（gh pr/issue comment、gh pr review、gh api、GraphQL）
-#   - GitHub のレビュー依頼・アサイン（--add-reviewer / --add-assignee 等）
+#   - GitHub のレビュー依頼（--add-reviewer / --reviewer / -r）と、自分以外へのアサイン
 #   - Slack の送信のうち、本文にメンションを含むもの と DM 宛のもの
 #   - Notion のコメント
 #   - メール送信
@@ -15,7 +15,8 @@
 #   - 読み取り系すべて（gh pr view / diff、slack_read_*、notion-fetch 等）
 #   - herdr の読み取り・表示系（agent list / get / read / wait / explain、pane list / read、
 #     workspace・tab の list / get 等）
-#   - gh pr create / gh issue create（レビュー依頼フラグを伴わないもの）
+#   - gh pr create / gh issue create（レビュー依頼フラグを伴わないもの）。ラベルの付け外し
+#   - 自分（@me）だけを担当者にするアサイン（他人に通知が飛ばないため）
 #   - メンションなしの Slack チャンネル投稿・リアクション・canvas
 #   - gh pr/issue comment のうち、本文が bot 宛だけのもの（/review 等のスラッシュコマンド、
 #     @claude / @gemini 等の bot メンション）。人に届く呼びかけではないため。
@@ -159,6 +160,29 @@ gh_body_is_bot_only() {
     return 1
 }
 
+# アサインの宛先が全部自分（@me）なら return 0。他人が混ざる／値を読み取れないときは return 1。
+# --assignee a,b のカンマ区切り・--assignee=x・-a x・-ax・-fa x（真偽フラグと束ねた形）を拾う。
+gh_assignees_are_self_only() {
+    local _raw _vals _v _found
+    _raw="$(printf '%s\n' "${1}" \
+        | /usr/bin/grep -oE "(--add-assignee|--assignee)(=|[[:space:]]+)(\"[^\"]*\"|'[^']*'|[^[:space:]|;&]+)|(^|[[:space:]])-[dfwe]*a(=|[[:space:]]*)(\"[^\"]*\"|'[^']*'|[^[:space:]|;&]+)" \
+        | /usr/bin/sed -E "s/^[[:space:]]*(--add-assignee|--assignee|-[dfwe]*a)(=|[[:space:]]*)//")"
+    # 引用符は値全体を 1 組でくるむ形だけ受ける。"@me,"" alice" のような連結は
+    # 空白の手前までしか読めず後半の宛先を見落とすので、判定不能＝止める
+    if printf '%s\n' "${_raw}" | /usr/bin/grep -vE "^(\"[^\"]*\"|'[^']*'|[^\"']*)\$" | /usr/bin/grep -q .; then
+        return 1
+    fi
+    _vals="$(printf '%s\n' "${_raw}" | /usr/bin/sed -E "s/[\"']//g" | /usr/bin/tr ',' '\n')"
+    # 下の for は glob 展開がかかる。* や ? が @me という名前のファイルに化けないよう先に止める
+    case "${_vals}" in *'*'*|*'?'*|*'['*) return 1 ;; esac
+    _found=0
+    for _v in ${_vals}; do
+        [ "${_v}" = "@me" ] || return 1
+        _found=1
+    done
+    [ "${_found}" = 1 ]
+}
+
 # ---- 判定: コマンド文字列 ----
 # コマンド全文に正規表現をかける小さなヘルパー。判定ルールは全部これ経由で書く。
 # コマンド文字列の正規化のしかた（行継続の畳み込み等）を変えるとき、11 か所に散った
@@ -237,10 +261,24 @@ classify_command() {
     # gh pr edit --add-reviewer など、他の人を巻き込むフラグ。
     # gh 本体とフラグが同じ行にあることを 1 つの正規表現で要求する（別々の grep を
     # 全体にかけると、離れた行の断片同士が組み合わさって誤爆する）
+    # レビュー依頼は値に関係なく止める。-r は gh pr create の短縮形（-ralice のように値を続けて書く形も拾う）。
+    # -fr alice のように真偽フラグ（-d / -f / -w / -e）と束ねた形も拾う。
+    # -r を見るのは create だけ。gh pr merge -r（--rebase）や gh pr list の短縮形を巻き込まないため
     if cmd_matches \
-        "${_cmd_pos}gh${_gh_opts}[[:space:]]+(pr|issue)[[:space:]]+[^|;&]*(--add-reviewer|--add-assignee|--reviewer|--assignee)([[:space:]]|=|$)"; then
-        printf 'gh-request-review\tレビュー依頼・アサインは相手に通知が飛びます。誰に依頼するかユーザーに確認してください。\n'
+        "${_cmd_pos}gh${_gh_opts}[[:space:]]+(pr|issue)[[:space:]]+([^|;&]*(--add-reviewer|--reviewer)([[:space:]]|=|$)|([^|;&]*[[:space:]])?create([[:space:]][^|;&]*)?[[:space:]]-[dfwe]*r)"; then
+        printf 'gh-request-review\tレビュー依頼は相手に通知が飛びます。誰に依頼するかユーザーに確認してください。\n'
         return 0
+    fi
+
+    # アサインは、宛先が全部自分（@me）なら通す。自分を担当者にしても他人に通知は飛ばない。
+    # 他人が 1 人でも混ざるか、値を読み取れないときは止める。-a は gh pr/issue create の短縮形なので
+    # create のときだけ見る（gh pr list -a は絞り込みの読み取り）。-fa のような束ね書きも拾う
+    if cmd_matches \
+        "${_cmd_pos}gh${_gh_opts}[[:space:]]+(pr|issue)[[:space:]]+([^|;&]*(--add-assignee|--assignee)([[:space:]]|=|$)|([^|;&]*[[:space:]])?create([[:space:]][^|;&]*)?[[:space:]]-[dfwe]*a)"; then
+        if ! gh_assignees_are_self_only "${_cmd}"; then
+            printf 'gh-request-review\tアサインは相手に通知が飛びます。自分（@me）以外を担当者にするなら、誰にするかユーザーに確認してください。\n'
+            return 0
+        fi
     fi
 
     # gh api でのコメント/レビュー投稿（fix-pr-reviews の replies エンドポイント等）
