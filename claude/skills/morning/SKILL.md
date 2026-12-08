@@ -1,12 +1,12 @@
 ---
 name: morning
-description: 朝一ルーチン。Claude Code 更新 → プラグイン更新 → 全プロジェクトのセッション進捗確認（＋Notion 開発タスク一覧）→ 全リポPRレビュー状況（reviewer/reviewee 両方）→ 技術記事フィード収集 → 月次 memory 還流（月初のみ）→ 週次ハーネス健全性（週初のみ・委譲ミックス／guard発火／fail-openの点検）→ 今日の宣言（daily-report 朝モードで宣言を作り投稿）→ 予定に連動する準備（該当の予定がある日だけ）→ 他セッションの開き直し（作業が残るものだけ開き直し、残りは閉じる。本人が起動したときは確認なし。手順 3・4 が返った直後に裏で起動する）を順番に実行する。Use when user says "朝一", "morning", "/morning", "朝のルーチン", "あさいち".
+description: 朝一ルーチン。Claude Code 更新 → プラグイン更新 → 全プロジェクトのセッション進捗確認（＋Notion 開発タスク一覧）→ 全リポPRレビュー状況（reviewer/reviewee 両方）→ 見張り中の件の続報（一覧があるときだけ）→ 技術記事フィード収集 → 月次 memory 還流（月初のみ）→ 週次ハーネス健全性（週初のみ・委譲ミックス／guard発火／fail-openの点検）→ 今日の宣言（daily-report 朝モードで宣言を作り投稿）→ 予定に連動する準備（該当の予定がある日だけ）→ 他セッションの開き直し（作業が残るものだけ開き直し、残りは閉じる。本人が起動したときは確認なし。手順 3・4 が返った直後に裏で起動する）を順番に実行する。Use when user says "朝一", "morning", "/morning", "朝のルーチン", "あさいち".
 allowed-tools: Bash(claude update), Bash(claude --version), Bash(cat ~/.claude/.morning-prep-last), Bash(cat ~/.claude/daily-report/eval-config.json), Bash(gh search prs *), Bash(gh pr view *), Bash(~/.claude/skills/morning/session-status.py *), Bash(~/.claude/skills/morning/agent-usage.py *), Bash(~/.claude/skills/morning/session-usage.py *), Bash(date +%G-W%V), Bash(gog calendar events primary *), Read, Write, Skill, Task, Agent
 ---
 
 # 朝一ルーチン
 
-毎朝最初に実行する個人ワークフロー。10 ステップ（手順 6 は月初のみ・手順 7 は週初のみ・手順 9 は該当の予定がある日だけ・手順 10 は herdr があるときだけ）なので **TaskCreate で進捗管理** すること（TaskCreate が無いセッションでは、応答の中で「いま手順いくつ・残りどれ」を明示する）。
+毎朝最初に実行する個人ワークフロー。10 ステップと手順 4b（手順 4b は見張りの一覧があるときだけ・手順 6 は月初のみ・手順 7 は週初のみ・手順 9 は該当の予定がある日だけ・手順 10 は herdr があるときだけ）なので **TaskCreate で進捗管理** すること（TaskCreate が無いセッションでは、応答の中で「いま手順いくつ・残りどれ」を明示する）。
 
 > **委譲方針（手順 3・4・5・7・8）**: 収集・実行そのものはサブエージェントに投げ、main は判断・講評・提示・サマリだけ持つ（daily-report 夜モードと同じ型で、生ログを main の文脈に持ち込まない）。手順 3・4・7 の収集は **investigator**（read 専用・要約返し）に委譲する（手順 5 などの会社固有の手順は private の手順書に従う）。**冒頭で重い委譲をまとめて並列起動する（体感速度の要）**: ルーチン開始時に、独立している **手順 3（セッション調査＋Notion 開発タスク一覧＋前日の日報と採点）・手順 4（PR状況）を 1 メッセージで同時に投げる**（週初はこれに手順 7 の収集も加える。private の手順書に重い収集があれば同じバッチに乗せる）。投げたら main は待つ間に手順 1・2（更新）を進め、返ってきたものから順に処理する（手順 8 の宣言は手順 3・4 が揃ってから）。手順 3・4 の結果を示したら、手順 5 より先に手順 10 の開き直しをバックグラウンドで起動する（30〜40 分かかるので、残りの手順の裏で走らせる。手順 1・2 が終わってから。月初は手順 6 のあと）。手順 8 の宣言作成は **daily-report（朝モード）** に委譲し、手順 3・4 の結果を材料として渡す（宣言ロジックを morning に持たない＝真実は daily-report 側 1 箇所）。
 >
@@ -105,6 +105,11 @@ gh pr view <url> --json reviewDecision,reviews,comments,commits --jq '{rd: .revi
 
 main は返ってきた整形済みリストをそのまま提示し、サマリに件数を出す。
 
+### 4b. 見張り中の件の続報（一覧があるときだけ）
+
+同ディレクトリの `watch.md` を **Read して従う**。一覧（`~/.claude/private/watch-list.md`）が無い・空なら何も出さずに次へ進む。
+WebFetch / WebSearch の直後 90 秒は bash-guard が curl を止めるので、手順 5 の WebFetch より前に流す。窓はセッション単位で、冒頭バッチのサブエージェントの WebFetch でも開く。止められたときの扱いは `watch.md` の手順 2 に従う。
+
 ### 5. 技術記事フィード収集
 
 `~/.claude/private/skills/morning.md` があれば Read し、その「手順 5」に従う（無ければこの手順はスキップし、サマリに「対象なし」と記す）。
@@ -192,6 +197,7 @@ herdr が無い・`herdr agent list` が失敗するときはスキップし、�
 2. プラグイン: <N> 件更新
 3. セッション: <N> プロジェクトで進行中（要再開: <候補2-3個>）／Notion タスク: 遅延 <N> 件・今週 <M> 件
 4. PR: レビュー待ち <N> 件 / 自分のPR <N> 件
+4b. 見張り: <N> 件・変化 <M> 件（<件名>）・外す提案 <K> 件・取れない <L> 件（一覧が無い・空なら行ごと出さない）
 5. フィード収集: <N> 件 Notion 登録
 6. memory還流: 提案 <N> 件（採用 <M> 件）（または "今月実施済み" / "月初でないためスキップ"）
 7. ハーネス健全性: 委譲 general-purpose <N> / 自作 <M>・guard発火 <K> 件・fail-open <L> 件（または "今週実施済み" / "週初でないためスキップ"）
