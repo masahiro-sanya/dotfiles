@@ -101,6 +101,11 @@
             "type": "command",
             "command": "~/.claude/hooks/credential-guard.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "if [ -f ~/.claude/hooks/nudge-delegate.sh ]; then bash ~/.claude/hooks/nudge-delegate.sh; fi",
+            "timeout": 5
           }
         ]
       },
@@ -167,6 +172,16 @@
           {
             "type": "command",
             "command": "~/.claude/hooks/mark-external-fetch.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*(slack|notion).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -f ~/.claude/hooks/nudge-delegate.sh ]; then bash ~/.claude/hooks/nudge-delegate.sh; fi",
             "timeout": 5
           }
         ]
