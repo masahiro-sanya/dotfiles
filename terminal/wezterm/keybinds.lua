@@ -233,6 +233,8 @@ return {
     { key = "j", mods = "SUPER", action = herdr_prefixed("j") },
     { key = "k", mods = "SUPER", action = herdr_prefixed("k") },
     { key = "l", mods = "SUPER", action = herdr_prefixed("l") },
+    -- herdr のペインを均等な大きさに揃える（herdr の prefix+= を送る。herdr の中だけ）
+    { key = "e", mods = "SUPER", action = herdr_prefixed("=") },
     -- キーテーブル用
     { key = "s", mods = "LEADER", action = act.ActivateKeyTable({ name = "resize_pane", one_shot = false }) },
     {
