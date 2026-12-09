@@ -1,11 +1,21 @@
 # Claude Code Bash Hook — 許可リスト (allowlist)
-# ここに記載されたパターン（grep -E 正規表現）にマッチするコマンドは
-# セキュリティチェック（exfil-guard, プロンプト評価）をスキップして即許可されます。
+# ここに記載されたパターン（grep -E 正規表現）にマッチした部分は、
+# セキュリティチェック（exfil-guard, プロンプト評価）をスキップして許可されます。
+# 免除されるのはマッチした部分だけで、同じコマンドの残り（後ろに連結した別コマンドなど）は
+# 通常どおり検査されます。マッチした 1 コマンドに足した引数までは検査されないので、
+# パターンは引数まで信頼できる形に絞って書きます。
 #
 # 書式: 1行1パターン（grep -E の正規表現）
 # '#' で始まる行と空行は無視されます。
+# `\s` `\d` `\b` は使わず `[[:space:]]` `[0-9]` と書きます（macOS の sed が解釈せず、
+# マッチした部分を取り除けないので、許可したはずの部分まで止まります）。
 #
 # 例:
-# ^ls\s+                          — ls コマンド全般
-# gws-(work|personal|sidebiz)     — Google Workspace ディレクトリへのアクセス
-# ^brew\s+(install|update|list)   — Homebrew 操作
+# ^ls[[:space:]]+                          — ls コマンド全般
+# gws-(work|personal|sidebiz)              — Google Workspace ディレクトリへのアクセス
+# ^brew[[:space:]]+(install|update|list)   — Homebrew 操作
+
+# Cloud Monitoring API の timeSeries 読み取り（GET）。infra-check / post-release-check が
+# `curl -sG "https://monitoring.googleapis.com/v3/projects/<project>/timeSeries" --data-urlencode ...`
+# の形で叩く。--data-urlencode が curl-post 規則に当たるため許可（2026-10-28 ユーザー承認）
+curl -sG? ["']?https://monitoring\.googleapis\.com/v3/projects/[a-z0-9-]+/timeSeries
