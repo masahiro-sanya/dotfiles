@@ -25,6 +25,92 @@ local function herdr_prefixed(key)
   end)
 end
 
+-- Claude Code の入力欄を画面の文字から取り出す。入力欄は罫線（─ で始まり ─ で終わる行。
+-- 上の罫線にはセッション名が入る）2 本に挟まれ、1 行目は「❯」（bash モードは「!」）と空白、
+-- 2 行目以降は 2 桁の字下げで始まる。空白は NBSP のことがある。見つからなければ nil
+local NBSP = "\194\160"
+
+local function is_rule(line)
+  local trimmed = line:gsub("%s+$", "")
+  return trimmed:sub(1, 6) == "──" and trimmed:sub(-3) == "─"
+end
+
+local function strip_blanks(l, max)
+  for _ = 1, max do
+    if l:sub(1, 1) == " " then
+      l = l:sub(2)
+    elseif l:sub(1, 2) == NBSP then
+      l = l:sub(3)
+    else
+      break
+    end
+  end
+  return l
+end
+
+local function extract_claude_input(text)
+  local lines = {}
+  for line in (text .. "\n"):gmatch("(.-)\r?\n") do
+    table.insert(lines, line)
+  end
+  local bottom
+  for i = #lines, 1, -1 do
+    if is_rule(lines[i]) then
+      if bottom then
+        local body = {}
+        for j = i + 1, bottom - 1 do
+          local l = lines[j]
+          if j == i + 1 then
+            local rest = l:match("^❯(.*)$") or l:match("^!(.*)$")
+            if not rest then
+              return nil
+            end
+            l = strip_blanks(rest, 1)
+          else
+            l = strip_blanks(l, 2)
+          end
+          table.insert(body, (l:gsub("%s+$", "")))
+        end
+        return table.concat(body, "\n")
+      end
+      bottom = i
+    end
+  end
+  return nil
+end
+
+-- 今見えている Claude Code の入力欄の文字を返す。herdr の中ならフォーカス中のペインを herdr から読む
+local function current_claude_input(pane)
+  local process = pane:get_foreground_process_name() or ""
+  if process:match("/herdr$") then
+    local ok, out = wezterm.run_child_process({ process, "pane", "current" })
+    if not ok then
+      return nil
+    end
+    local parsed_ok, parsed = pcall(wezterm.json_parse, out)
+    local id = parsed_ok and parsed and parsed.result and parsed.result.pane and parsed.result.pane.pane_id
+    if not id then
+      return nil
+    end
+    local read_ok, screen = wezterm.run_child_process({
+      process, "pane", "read", id, "--source", "recent-unwrapped", "--lines", "200",
+    })
+    return read_ok and extract_claude_input(screen) or nil
+  end
+  local rows = pane:get_dimensions().viewport_rows
+  return extract_claude_input(pane:get_logical_lines_as_text(rows))
+end
+
+-- Cmd+A = 入力欄の全文を切り取る。クリップボードへ入れてから、行末へ移動して Ctrl+U を繰り返して消す
+-- 入力欄が見つからない・空のときはクリップボードを触らず、消すだけにする
+local cut_input = wezterm.action_callback(function(window, pane)
+  local text = current_claude_input(pane)
+  if text and text ~= "" then
+    window:copy_to_clipboard(text, "Clipboard")
+  end
+  window:perform_action(act.SendString("\x05" .. string.rep("\x15", CLEAR_INPUT_KILL_COUNT)), pane)
+end)
+
 return {
   keys = {
     {
@@ -138,10 +224,10 @@ return {
     { key = "RightArrow", mods = "SUPER", action = act.SendString("\x05") },
     -- Cmd+Backspace = Ctrl+U。Claude Code では行頭まで、zsh（emacs キー）では行全体を消す
     { key = "Backspace", mods = "SUPER", action = act.SendString("\x15") },
-    -- Cmd+A = 入力を消す（行末へ移動して Ctrl+U を繰り返す。Claude Code には全選択が無い）
-    -- 複数行の入力では、カーソル行より下の行は残る
+    -- Cmd+A = 入力を切り取る（Claude Code には全選択も、入力をクリップボードへ写す操作も無い）
+    -- 複数行の入力では、カーソル行より下の行は消えずに残る（クリップボードには全文が入る）
     -- 作業中に押しても止まらないよう Ctrl+C / Esc は使わない。消した分は Ctrl+_ で戻せる
-    { key = "a", mods = "SUPER", action = act.SendString("\x05" .. string.rep("\x15", CLEAR_INPUT_KILL_COUNT)) },
+    { key = "a", mods = "SUPER", action = cut_input },
     -- herdr のペイン移動を 1 打にする。Cmd+h/j/k/l = prefix(Ctrl+b) → h/j/k/l
     { key = "h", mods = "SUPER", action = herdr_prefixed("h") },
     { key = "j", mods = "SUPER", action = herdr_prefixed("j") },

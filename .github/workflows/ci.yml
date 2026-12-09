@@ -50,7 +50,7 @@ jobs:
 
       - name: Bash syntax check
         run: |
-          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/statusline.sh git/*.sh git/tests/*.sh setup.sh .githooks/pre-commit; do
+          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh setup.sh .githooks/pre-commit; do
             if [ -f "$f" ]; then
               bash -n "$f"
               echo "syntax OK: $f"
@@ -58,10 +58,50 @@ jobs:
           done
 
       - name: shellcheck
-        run: shellcheck -S warning setup.sh claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/statusline.sh git/*.sh git/tests/*.sh .githooks/pre-commit
+        run: shellcheck -S warning setup.sh claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh .githooks/pre-commit
 
       - name: Hooks regression tests
         run: bash claude/hooks/tests/run-tests.sh
 
       - name: strip-claude-runtime filter tests
         run: bash git/tests/strip-claude-runtime.test.sh
+
+      - name: morning-prep tests
+        run: bash claude/scripts/tests/morning-prep.test.sh
+
+  # hook の規約は「macOS 標準の bash 3.2 互換」。ubuntu の bash 5 では 3.2 で落ちる書き方を検出できないため、
+  # macOS ランナーで /bin/bash（3.2）を使ってテストを回す。
+  macos-bash32:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make `bash` resolve to /bin/bash (3.2)
+        # ランナーに Homebrew の bash があっても 3.2 で回す（hook のテストは中で `bash <hook>` を呼ぶ）
+        run: |
+          shim_dir="$(mktemp -d)"
+          ln -s /bin/bash "$shim_dir/bash"
+          echo "$shim_dir" >> "$GITHUB_PATH"
+
+      - name: Confirm bash is 3.2
+        run: |
+          bash --version | head -1
+          bash --version | head -1 | grep -q 'version 3\.2'
+
+      - name: Bash syntax check
+        run: |
+          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh setup.sh .githooks/pre-commit; do
+            if [ -f "$f" ]; then
+              /bin/bash -n "$f"
+              echo "syntax OK: $f"
+            fi
+          done
+
+      - name: Hooks regression tests
+        run: /bin/bash claude/hooks/tests/run-tests.sh
+
+      - name: strip-claude-runtime filter tests
+        run: /bin/bash git/tests/strip-claude-runtime.test.sh
+
+      - name: morning-prep tests
+        run: /bin/bash claude/scripts/tests/morning-prep.test.sh

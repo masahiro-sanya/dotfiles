@@ -16,7 +16,8 @@ LOG_FILE="${HOME}/.claude/morning-prep.log"
 STAMP_FILE="${HOME}/.claude/.morning-prep-last"
 
 # launchd から起動されると brew / claude が PATH に無いため明示的に通す
-export PATH="/opt/homebrew/bin:/usr/local/bin:${HOME}/.local/bin:${PATH}"
+# （テスト用に MORNING_PREP_PATH_PREFIX で先頭に足す分を差し替え可。本物の claude を隠して偽物を使わせる）
+export PATH="${MORNING_PREP_PATH_PREFIX:-/opt/homebrew/bin:/usr/local/bin:${HOME}/.local/bin}:${PATH}"
 
 log() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "${LOG_FILE}"
@@ -54,6 +55,19 @@ describe_rc() {
     else
         printf '%s' "失敗(rc=$1)"
     fi
+}
+
+# claude plugin update の出力が「そのプラグインが配布元に無い」と言っているか。
+# $1=<名前>@<マーケットプレイス> / $2=マーケットプレイス / $3=出力。
+# そのプラグイン自身の名前で照合する（別のものが見つからない文言を、消えた扱いにしない）。
+# 名前は正規表現として読ませない（grep -F）。--json の出力は引用符が \" になるので両方見る
+plugin_not_found() {
+    _pnf_name="${1%@"${2}"}"
+    printf '%s' "${3}" | grep -qF \
+        -e "Plugin \"${_pnf_name}\" not found" \
+        -e "Plugin \\\"${_pnf_name}\\\" not found" \
+        -e "Plugin \"${1}\" not found" \
+        -e "Plugin \\\"${1}\\\" not found"
 }
 
 # 手順 1・2（/morning が skip 判定に使う部分）が 1 つでも失敗したら 1
@@ -140,6 +154,7 @@ else
         fi
         plugin_ok=0
         plugin_ng=""
+        plugin_gone=""
         while IFS= read -r plugin; do
             [ -z "${plugin}" ] && continue
             if [ "${plugin_aborted}" -ne 0 ]; then
@@ -155,6 +170,10 @@ else
                 plugin_ng="${plugin_ng} ${plugin%@"${market}"}(要確認)"
             elif [ ${rc} -eq 0 ]; then
                 plugin_ok=$((plugin_ok + 1))
+            elif [ ${rc} -ne 137 ] && plugin_not_found "${plugin}" "${market}" "${out}"; then
+                # 配布元から消えたプラグインが installed_plugins.json に残っている。毎朝の失敗にしない（外すのは人）
+                log "plugin update ${plugin}: SKIP (配布元に無い)"
+                plugin_gone="${plugin_gone} ${plugin%@"${market}"}"
             else
                 log "plugin update ${plugin}: FAILED $(describe_rc ${rc}) (続行)"
                 plugin_ng="${plugin_ng} ${plugin%@"${market}"}($(describe_rc ${rc}))"
@@ -162,15 +181,17 @@ else
                 [ ${rc} -eq 137 ] && plugin_aborted=1
             fi
         done <<< "${plugin_list}"
-        if [ "${plugin_ok}" -eq 0 ] && [ -z "${plugin_ng}" ]; then
+        gone_note=""
+        [ -n "${plugin_gone}" ] && gone_note="、配布元に無い:${plugin_gone}（claude plugin uninstall で外せる）"
+        if [ "${plugin_ok}" -eq 0 ] && [ -z "${plugin_ng}" ] && [ -z "${plugin_gone}" ]; then
             # 対象 0 件は名前の書き間違いか、jq の絞り込みが installed_plugins.json の形と合わなくなった疑い
             log "plugin update ${market}: 対象 0 件（morning-prep-marketplaces.txt と ${PLUGINS_FILE} の形を確認）"
             add_problem "plugin update ${market} の対象が 0 件"
         elif [ -n "${plugin_ng}" ]; then
-            log "plugin update ${market}: OK ${plugin_ok} 件、未更新:${plugin_ng}"
+            log "plugin update ${market}: OK ${plugin_ok} 件、未更新:${plugin_ng}${gone_note}"
             add_problem "plugin update ${market} 未更新:${plugin_ng}"
         else
-            log "plugin update ${market}: OK ${plugin_ok} 件"
+            log "plugin update ${market}: OK ${plugin_ok} 件${gone_note}"
         fi
     done < "${MARKETPLACES_FILE}"
 fi
@@ -184,7 +205,9 @@ pull_repo() {
     local name
     name="$(basename "${repo_dir}")"
     if [ -e "${repo_dir}/.git" ]; then
-        if [ -n "$(git -C "${repo_dir}" status --porcelain 2>/dev/null)" ]; then
+        # 未追跡ファイルだけでは止めない（毎朝 pull が止まっていた）。追跡ファイルの変更・stage 済みの変更だけを dirty とみなす。
+        # 未追跡ファイルと取り込む変更がぶつかるときは git pull --ff-only 自体が失敗し、下の FAILED の記録に落ちる
+        if [ -n "$(git -C "${repo_dir}" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
             log "${name} pull: SKIP (working tree が dirty)"
             add_problem "${name} が未コミット変更ありで pull 停止中"
         else

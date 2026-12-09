@@ -298,6 +298,41 @@ if [ "$LAUNCHD_FAILED" -ne 0 ]; then
     exit 1
 fi
 
+# --- git 管理外でマシンごとに手で置くファイルの有無（無いと黙って無効になるもの） ---
+# 一覧は「$HOME からの相対パス|無いと何が効かなくなるか」。コードが読みに行くものだけを載せる。
+# 中身は読まない・表示しない。欠けていても setup.sh は失敗させない（表示だけ）
+check_local_only_files() {
+    local entry rel desc
+    local tilde='~'
+    local missing=0
+    local list='.claude/private/AGENTS.codex.md|Codex に会社固有の節が入らない（setup.sh が読む）
+.claude/private/judgment-axes.md|判断の軸を差し込む hook が何も出さない
+.claude/private/gh-trusted-orgs.txt|会社固有の org が信頼扱いにならず、gh / git push のガードが止まる
+.claude/private/webfetch-allowed-domains.txt|会社固有の WebFetch 許可ドメインが効かず、毎回確認になる
+.claude/private/morning-prep-repos.txt|morning-prep が登録リポを pull しない
+.claude/private/morning-prep-marketplaces.txt|morning-prep がプラグインを更新しない
+.claude/private/strip-marketplaces.txt|settings.json から会社プラグインの設定を除去する filter が空振りする
+.claude/outbound-allowlist.env|対人送信ガードの許可リストが空になり、Slack の呼びかけが全部ブロックされる
+.claude/settings.local.json|機械固有の許可ルール・deny（秘密ファイルの Read deny 等）が無い'
+    echo "--- このマシンに手で置くファイル（git 管理外） ---"
+    while IFS= read -r entry; do
+        [ -z "$entry" ] && continue
+        rel="${entry%%|*}"
+        desc="${entry#*|}"
+        if [ -e "$HOME/$rel" ]; then
+            info "${tilde}/$rel あり"
+        else
+            warn "${tilde}/$rel が無い: $desc"
+            missing=$((missing + 1))
+        fi
+    done <<< "$list"
+    if [ "$missing" -gt 0 ]; then
+        echo "  （${missing} 件が未配置。必要なものは旧マシンからコピーするか、雛形から作る）"
+    fi
+    return 0
+}
+check_local_only_files
+
 echo ""
 echo "=== Setup complete ==="
 echo ""
