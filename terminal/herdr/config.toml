@@ -24,6 +24,17 @@ next_agent = ["ctrl+shift+down", "prefix+shift+j"]
 # worktree は従来どおり git worktree で作る。キーを空にして誤爆も塞ぐ。
 new_worktree = ""
 
+# ペインを均等な大きさに揃える。herdr には均等化のキーが無いので、分割の比率を
+# socket API で書き直すスクリプトを呼ぶ（中身と均等の決め方は equalize-panes.sh の冒頭）。
+# キーは vim の Ctrl-W = に合わせた。WezTerm 側の Cmd+E も同じキー列を送る
+# （terminal/wezterm/keybinds.lua の herdr_prefixed）。
+# type = "shell" は裏で流れて画面を取らない。対象は、キーを押したときに前面にあるタブ。
+# スクリプトは setup.sh が ~/.config/herdr/ へ symlink する。
+[[keys.command]]
+key = "prefix+="
+type = "shell"
+command = "$HOME/.config/herdr/equalize-panes.sh"
+
 # 以下、[ui] の素のキーを先に置き、[ui.*] のサブテーブルは必ずその後ろに並べる。
 # 逆順にすると、あとから足した ui のキーが直前のサブテーブル配下に紛れ込み、
 # herdr は未知キーを黙って無視する（気付けるのは herdr config check だけ）。

@@ -95,11 +95,12 @@ backup_and_link "$DOTFILES_DIR/terminal/wezterm/keybinds.lua" "$HOME/.config/wez
 
 # --- herdr ---
 # ~/.config/herdr/ には socket / ログ / session.json も同居するため、
-# karabiner のようなディレクトリ symlink にはせず config.toml だけを張る。
+# karabiner のようなディレクトリ symlink にはせず config.toml と equalize-panes.sh だけを張る。
 # 注意: `herdr config reset-keys` は config.toml を書き直すので、symlink が
 # 実体ファイルに置き換わることがある。使ったあとは ls -l で張り直しを確かめる。
 echo "--- herdr ---"
 backup_and_link "$DOTFILES_DIR/terminal/herdr/config.toml" "$HOME/.config/herdr/config.toml"
+backup_and_link "$DOTFILES_DIR/terminal/herdr/equalize-panes.sh" "$HOME/.config/herdr/equalize-panes.sh"
 
 # --- Neovim ---
 echo "--- Neovim ---"

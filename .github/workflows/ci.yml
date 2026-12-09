@@ -50,7 +50,7 @@ jobs:
 
       - name: Bash syntax check
         run: |
-          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh setup.sh .githooks/pre-commit; do
+          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh terminal/herdr/*.sh terminal/herdr/tests/*.sh setup.sh .githooks/pre-commit; do
             if [ -f "$f" ]; then
               bash -n "$f"
               echo "syntax OK: $f"
@@ -58,7 +58,7 @@ jobs:
           done
 
       - name: shellcheck
-        run: shellcheck -S warning setup.sh claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh .githooks/pre-commit
+        run: shellcheck -S warning setup.sh claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh terminal/herdr/*.sh terminal/herdr/tests/*.sh .githooks/pre-commit
 
       - name: Hooks regression tests
         run: bash claude/hooks/tests/run-tests.sh
@@ -68,6 +68,9 @@ jobs:
 
       - name: morning-prep tests
         run: bash claude/scripts/tests/morning-prep.test.sh
+
+      - name: equalize-panes tests
+        run: bash terminal/herdr/tests/equalize-panes.test.sh
 
   # hook の規約は「macOS 標準の bash 3.2 互換」。ubuntu の bash 5 では 3.2 で落ちる書き方を検出できないため、
   # macOS ランナーで /bin/bash（3.2）を使ってテストを回す。
@@ -90,7 +93,7 @@ jobs:
 
       - name: Bash syntax check
         run: |
-          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh setup.sh .githooks/pre-commit; do
+          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh terminal/herdr/*.sh terminal/herdr/tests/*.sh setup.sh .githooks/pre-commit; do
             if [ -f "$f" ]; then
               /bin/bash -n "$f"
               echo "syntax OK: $f"
@@ -105,3 +108,6 @@ jobs:
 
       - name: morning-prep tests
         run: /bin/bash claude/scripts/tests/morning-prep.test.sh
+
+      - name: equalize-panes tests
+        run: /bin/bash terminal/herdr/tests/equalize-panes.test.sh
