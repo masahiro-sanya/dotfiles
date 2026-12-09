@@ -1856,9 +1856,13 @@ assert 2 nudge-delegate.sh "Read 大きいファイル（範囲指定なし）�
 assert 0 nudge-delegate.sh "Read 出し直しは通す" "$(nd_readf r p "{\"file_path\":\"${ND_BIG}/big.txt\"}")"
 assert 2 nudge-delegate.sh "Read 別のファイルはまた 1 回止める" "$(nd_readf r p "{\"file_path\":\"${ND_BIG}/big2.txt\"}")"
 assert 2 nudge-delegate.sh "Read 新しい prompt ではまた止める" "$(nd_readf r p9 "{\"file_path\":\"${ND_BIG}/big.txt\"}")"
-assert 0 nudge-delegate.sh "Read offset 付きは通す" "$(nd_readf r2 p "{\"file_path\":\"${ND_BIG}/big.txt\",\"offset\":10}")"
-assert 0 nudge-delegate.sh "Read limit 付きは通す" "$(nd_readf r2 p "{\"file_path\":\"${ND_BIG}/big.txt\",\"limit\":100}")"
-assert 0 nudge-delegate.sh "Read pages 付きは通す" "$(nd_readf r2 p "{\"file_path\":\"${ND_BIG}/big.txt\",\"pages\":\"1-3\"}")"
+# bash 3.2 は "$( … "{a,b}" )" の中の {a,b} をブレース展開して引数を割るので、JSON は先に変数へ入れる
+ND_RJ="{\"file_path\":\"${ND_BIG}/big.txt\",\"offset\":10}"
+assert 0 nudge-delegate.sh "Read offset 付きは通す" "$(nd_readf r2 p "${ND_RJ}")"
+ND_RJ="{\"file_path\":\"${ND_BIG}/big.txt\",\"limit\":100}"
+assert 0 nudge-delegate.sh "Read limit 付きは通す" "$(nd_readf r2 p "${ND_RJ}")"
+ND_RJ="{\"file_path\":\"${ND_BIG}/big.txt\",\"pages\":\"1-3\"}"
+assert 0 nudge-delegate.sh "Read pages 付きは通す" "$(nd_readf r2 p "${ND_RJ}")"
 assert 0 nudge-delegate.sh "Read 小さいファイルは通す" "$(nd_readf r2 p "{\"file_path\":\"${ND_BIG}/small.txt\"}")"
 for _f in memory/m.md skills/x/SKILL.md CLAUDE.md MEMORY.md pic.png PIC.PNG doc.pdf; do
     assert 0 nudge-delegate.sh "Read 除外パスは大きくても通す: ${_f}" "$(nd_readf r2 p "{\"file_path\":\"${ND_BIG}/${_f}\"}")"
