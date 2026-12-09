@@ -1755,23 +1755,139 @@ assert 0 nudge-delegate.sh "agent_id 付きの read（2回目）も通す" \
     '{"session_id":"a","prompt_id":"p","agent_id":"ag","tool_name":"'"${NDR}"'","tool_input":{}}'
 assert 0 nudge-delegate.sh "prompt_id 無しは通す" \
     '{"session_id":"b","tool_name":"'"${NDR}"'","tool_input":{}}'
-for _i in 1 2 3; do
-    assert 0 nudge-delegate.sh "read ${_i} 回目は通す" "$(nd_read c p1 "${NDR}")"
+nd_post() { printf '{"hook_event_name":"PostToolUse","session_id":"%s","prompt_id":"%s","tool_name":"%s","tool_input":{},"tool_response":%s}' "$1" "$2" "$3" "$4"; }
+nd_readf() { printf '{"hook_event_name":"PreToolUse","session_id":"%s","prompt_id":"%s","tool_name":"Read","tool_input":%s}' "$1" "$2" "$3"; }
+# 字数 $1 の文字列を JSON 文字列として出す
+nd_str() { printf '"%s"' "$(printf '%*s' "$1" '' | /usr/bin/tr ' ' 'a')"; }
+nd_state() { cat "${DELEGATE_NUDGE_STATE_DIR}/$1" 2>/dev/null; }
+nd_sum() { nd_state "$1" | /usr/bin/awk -F '\t' '$2 == "size" { n += $3 } END { print n + 0 }'; }
+
+# --- PostToolUse の記録（3 つの形） ---
+assert 0 nudge-delegate.sh "Post 文字列は記録して exit 0" "$(nd_post pa p1 "${NDR}" "$(nd_str 1234)")"
+{ [ "$(nd_sum pa)" = "1234" ]; } && { PASS=$((PASS + 1)); echo "  ok: 文字列の字数を記録する"; } || { FAIL=$((FAIL + 1)); echo "  NG: 文字列の字数を記録する ($(nd_sum pa))"; }
+assert 0 nudge-delegate.sh "Post 配列は記録して exit 0" "$(nd_post pb p1 "${NDR}" '[{"type":"text","text":"abcde"},{"type":"text","text":"fgh"}]')"
+{ [ "$(nd_sum pb)" = "8" ]; } && { PASS=$((PASS + 1)); echo "  ok: 配列の text 字数の合計を記録する"; } || { FAIL=$((FAIL + 1)); echo "  NG: 配列の text 字数の合計を記録する ($(nd_sum pb))"; }
+assert 0 nudge-delegate.sh "Post {content:[…]} は記録して exit 0" "$(nd_post pc p1 "${NDR}" '{"content":[{"type":"text","text":"abcdef"}]}')"
+{ [ "$(nd_sum pc)" = "6" ]; } && { PASS=$((PASS + 1)); echo "  ok: content 配列の字数を記録する"; } || { FAIL=$((FAIL + 1)); echo "  NG: content 配列の字数を記録する ($(nd_sum pc))"; }
+assert 0 nudge-delegate.sh "Post 応答が null でも落とさない" "$(nd_post pd p1 "${NDR}" 'null')"
+{ [ "$(nd_sum pd)" = "0" ]; } && { PASS=$((PASS + 1)); echo "  ok: null は 0 字"; } || { FAIL=$((FAIL + 1)); echo "  NG: null は 0 字 ($(nd_sum pd))"; }
+assert 0 nudge-delegate.sh "agent_id 付きの Post は記録しない" \
+    '{"hook_event_name":"PostToolUse","session_id":"pe","prompt_id":"p1","agent_id":"ag","tool_name":"'"${NDR}"'","tool_response":"abcdef"}'
+{ [ ! -s "${DELEGATE_NUDGE_STATE_DIR}/pe" ]; } && { PASS=$((PASS + 1)); echo "  ok: agent_id 付き Post は状態を作らない"; } || { FAIL=$((FAIL + 1)); echo "  NG: agent_id 付き Post は状態を作らない"; }
+assert 0 nudge-delegate.sh "対象外ツールの Post は記録しない" "$(nd_post pf p1 "mcp__plugin_slack_slack__slack_send_message" "$(nd_str 50000)")"
+{ [ ! -s "${DELEGATE_NUDGE_STATE_DIR}/pf" ]; } && { PASS=$((PASS + 1)); echo "  ok: 対象外ツールの Post は状態を作らない"; } || { FAIL=$((FAIL + 1)); echo "  NG: 対象外ツールの Post は状態を作らない"; }
+
+# --- 字数による止め方 ---
+for _i in 1 2 3 4 5 6 7 8 9 10; do
+    assert 0 nudge-delegate.sh "1000 字 × ${_i} 回（2 万字未満）は止まらない" "$(nd_read c p1 "${NDR}")"
+    assert 0 nudge-delegate.sh "Post 1000 字 (${_i})" "$(nd_post c p1 "${NDR}" "$(nd_str 1000)")"
 done
-assert 2 nudge-delegate.sh "read 4 回目は止める" "$(nd_read c p1 "${NDR}")"
-assert 0 nudge-delegate.sh "read 5 回目（出し直し）は通す" "$(nd_read c p1 "${NDR}")"
-assert 0 nudge-delegate.sh "新しい prompt の 1 回目はカウントがリセットされる" "$(nd_read c p2 "${NDR}")"
-assert 0 nudge-delegate.sh "新しい prompt の 2 回目" "$(nd_read c p2 "${NDR}")"
-assert 0 nudge-delegate.sh "新しい prompt の 3 回目" "$(nd_read c p2 "${NDR}")"
-assert 2 nudge-delegate.sh "新しい prompt の 4 回目でまた止める" "$(nd_read c p2 "${NDR}")"
+assert 0 nudge-delegate.sh "1 万字の時点では止まらない" "$(nd_read c p1 "${NDR}")"
+assert 0 nudge-delegate.sh "Post 10000 字（合計 2 万字）" "$(nd_post c p1 "${NDR}" "$(nd_str 10000)")"
+assert 2 nudge-delegate.sh "合計 2 万字以上の次の read で止める" "$(nd_read c p1 "${NDR}")"
+assert 0 nudge-delegate.sh "出し直しは通す" "$(nd_read c p1 "${NDR}")"
+assert 0 nudge-delegate.sh "Post 30000 字（合計 5 万字）" "$(nd_post c p1 "${NDR}" "$(nd_str 30000)")"
+assert 0 nudge-delegate.sh "6 万字未満のあいだは止まらない" "$(nd_read c p1 "${NDR}")"
+assert 0 nudge-delegate.sh "Post 10000 字（合計 6 万字）" "$(nd_post c p1 "${NDR}" "$(nd_str 10000)")"
+assert 2 nudge-delegate.sh "合計 6 万字以上で 2 回目の止め" "$(nd_read c p1 "${NDR}")"
+assert 0 nudge-delegate.sh "2 回目も出し直しは通す" "$(nd_read c p1 "${NDR}")"
+assert 0 nudge-delegate.sh "新しい prompt は合計が戻る（1 回目）" "$(nd_read c p2 "${NDR}")"
+assert 0 nudge-delegate.sh "新しい prompt は合計が戻る（Post 5000 字）" "$(nd_post c p2 "${NDR}" "$(nd_str 5000)")"
+assert 0 nudge-delegate.sh "新しい prompt は 5000 字では止まらない" "$(nd_read c p2 "${NDR}")"
+assert 0 nudge-delegate.sh "新しい prompt の Post 15000 字（合計 2 万字）" "$(nd_post c p2 "${NDR}" "$(nd_str 15000)")"
+assert 2 nudge-delegate.sh "新しい prompt でも 2 万字で止める" "$(nd_read c p2 "${NDR}")"
+assert 0 nudge-delegate.sh "notion の Post 25000 字" "$(nd_post n p "mcp__notion__notion-fetch" "$(nd_str 25000)")"
+assert 2 nudge-delegate.sh "notion-fetch も字数で止める" "$(nd_read n p "mcp__notion__notion-fetch")"
+# 環境変数
+assert 0 nudge-delegate.sh "env: Post 3000 字" "$(nd_post ev p "${NDR}" "$(nd_str 3000)")"
+assert 0 nudge-delegate.sh "env 既定のままなら 3000 字では止まらない" "$(nd_read ev p "${NDR}")"
+export DELEGATE_NUDGE_READ_CHARS=2500
+assert 2 nudge-delegate.sh "DELEGATE_NUDGE_READ_CHARS=2500 なら 3000 字で止める" "$(nd_read ev p "${NDR}")"
+export DELEGATE_NUDGE_READ_CHARS=abc
+assert 0 nudge-delegate.sh "env=abc は既定に戻る" "$(nd_read ev2 p "${NDR}")"
+assert 0 nudge-delegate.sh "env=abc: Post 3000 字" "$(nd_post ev2 p "${NDR}" "$(nd_str 3000)")"
+assert 0 nudge-delegate.sh "env=abc は既定（2 万字）なので 3000 字では止まらない" "$(nd_read ev2 p "${NDR}")"
+export DELEGATE_NUDGE_READ_CHARS=0
+assert 0 nudge-delegate.sh "env=0 は既定に戻り 3000 字では止まらない" "$(nd_read ev2 p "${NDR}")"
+unset DELEGATE_NUDGE_READ_CHARS
+export DELEGATE_NUDGE_READ_CHARS=1000 DELEGATE_NUDGE_READ_STEP=5000
+assert 0 nudge-delegate.sh "step env: Post 1000 字" "$(nd_post st p "${NDR}" "$(nd_str 1000)")"
+assert 2 nudge-delegate.sh "step env: 1 回目の止め" "$(nd_read st p "${NDR}")"
+assert 0 nudge-delegate.sh "step env: Post 3000 字（合計 4000 字）" "$(nd_post st p "${NDR}" "$(nd_str 3000)")"
+assert 0 nudge-delegate.sh "step env: 境目 6000 字未満は通す" "$(nd_read st p "${NDR}")"
+assert 0 nudge-delegate.sh "step env: Post 2000 字（合計 6000 字）" "$(nd_post st p "${NDR}" "$(nd_str 2000)")"
+assert 2 nudge-delegate.sh "step env: 6000 字で 2 回目の止め" "$(nd_read st p "${NDR}")"
+unset DELEGATE_NUDGE_READ_CHARS DELEGATE_NUDGE_READ_STEP
+# 1 回の読み取りで境目をいくつも飛び越えても、止めるのは 1 回で、出し直しは通る
+assert 0 nudge-delegate.sh "飛び越え: Post 130000 字" "$(nd_post ov p "${NDR}" "$(nd_str 130000)")"
+assert 2 nudge-delegate.sh "飛び越え: 次の read で止める" "$(nd_read ov p "${NDR}")"
+assert 0 nudge-delegate.sh "飛び越え: 出し直しは通す（境目を 3 つ越えていても続けて止めない）" "$(nd_read ov p "${NDR}")"
+assert 0 nudge-delegate.sh "飛び越え: Post 39999 字（止めた時点 + 4 万字未満）" "$(nd_post ov p "${NDR}" "$(nd_str 39999)")"
+assert 0 nudge-delegate.sh "飛び越え: 止めた時点から 4 万字未満は通す" "$(nd_read ov p "${NDR}")"
+assert 0 nudge-delegate.sh "飛び越え: Post 1 字（止めた時点 + 4 万字）" "$(nd_post ov p "${NDR}" '"a"')"
+assert 2 nudge-delegate.sh "飛び越え: 止めた時点から 4 万字で次の止め" "$(nd_read ov p "${NDR}")"
+# 先頭 0 つきの環境変数（8 進数として読まれて算術エラーにならない）
+export DELEGATE_NUDGE_READ_CHARS=0800 DELEGATE_NUDGE_READ_STEP=0900
+assert 0 nudge-delegate.sh "env 先頭 0: Post 800 字" "$(nd_post lz p "${NDR}" "$(nd_str 800)")"
+assert 2 nudge-delegate.sh "env=0800 は 800 として効く" "$(nd_read lz p "${NDR}")"
+assert 0 nudge-delegate.sh "env 先頭 0: 出し直しは通す（step=0900 でも落ちない）" "$(nd_read lz p "${NDR}")"
+unset DELEGATE_NUDGE_READ_CHARS DELEGATE_NUDGE_READ_STEP
+# PostToolUse は応答がどんな形でも exit 0
+for _r in '123' 'true' '{"a":1}' '{"content":"x"}' '[1,"ab",null,{"text":5}]' '[]' '{}'; do
+    assert 0 nudge-delegate.sh "Post 想定外の形でも exit 0: ${_r}" "$(nd_post shp p "${NDR}" "${_r}")"
+done
+assert 0 nudge-delegate.sh "Post tool_response 無しでも exit 0" \
+    '{"hook_event_name":"PostToolUse","session_id":"shp","prompt_id":"p","tool_name":"'"${NDR}"'","tool_input":{}}'
+assert 0 nudge-delegate.sh "Post 壊れた JSON でも exit 0" '{"hook_event_name":"PostToolUse",'
+# 合計が境目を超えていても、PostToolUse では止めない
+assert 0 nudge-delegate.sh "Post 境目超えの準備（25000 字）" "$(nd_post pz p "${NDR}" "$(nd_str 25000)")"
+assert 0 nudge-delegate.sh "Post は合計が境目を超えていても exit 0" "$(nd_post pz p "${NDR}" "$(nd_str 25000)")"
+
+# --- Read（大きいファイル） ---
+ND_BIG="$(mktemp -d)"
+/usr/bin/head -c 40000 /dev/zero | /usr/bin/tr '\0' 'a' > "${ND_BIG}/big.txt"
+/usr/bin/head -c 40000 /dev/zero | /usr/bin/tr '\0' 'a' > "${ND_BIG}/big2.txt"
+/usr/bin/head -c 100 /dev/zero | /usr/bin/tr '\0' 'a' > "${ND_BIG}/small.txt"
+mkdir -p "${ND_BIG}/memory" "${ND_BIG}/skills/x"
+for _f in memory/m.md skills/x/SKILL.md CLAUDE.md MEMORY.md pic.png PIC.PNG doc.pdf; do
+    /usr/bin/head -c 40000 /dev/zero | /usr/bin/tr '\0' 'a' > "${ND_BIG}/${_f}"
+done
+assert 2 nudge-delegate.sh "Read 大きいファイル（範囲指定なし）は止める" "$(nd_readf r p "{\"file_path\":\"${ND_BIG}/big.txt\"}")"
+assert 0 nudge-delegate.sh "Read 出し直しは通す" "$(nd_readf r p "{\"file_path\":\"${ND_BIG}/big.txt\"}")"
+assert 2 nudge-delegate.sh "Read 別のファイルはまた 1 回止める" "$(nd_readf r p "{\"file_path\":\"${ND_BIG}/big2.txt\"}")"
+assert 2 nudge-delegate.sh "Read 新しい prompt ではまた止める" "$(nd_readf r p9 "{\"file_path\":\"${ND_BIG}/big.txt\"}")"
+# bash 3.2 は "$( … "{a,b}" )" の中の {a,b} をブレース展開して引数を割るので、JSON は先に変数へ入れる
+ND_RJ="{\"file_path\":\"${ND_BIG}/big.txt\",\"offset\":10}"
+assert 0 nudge-delegate.sh "Read offset 付きは通す" "$(nd_readf r2 p "${ND_RJ}")"
+ND_RJ="{\"file_path\":\"${ND_BIG}/big.txt\",\"limit\":100}"
+assert 0 nudge-delegate.sh "Read limit 付きは通す" "$(nd_readf r2 p "${ND_RJ}")"
+ND_RJ="{\"file_path\":\"${ND_BIG}/big.txt\",\"pages\":\"1-3\"}"
+assert 0 nudge-delegate.sh "Read pages 付きは通す" "$(nd_readf r2 p "${ND_RJ}")"
+assert 0 nudge-delegate.sh "Read 小さいファイルは通す" "$(nd_readf r2 p "{\"file_path\":\"${ND_BIG}/small.txt\"}")"
+for _f in memory/m.md skills/x/SKILL.md CLAUDE.md MEMORY.md pic.png PIC.PNG doc.pdf; do
+    assert 0 nudge-delegate.sh "Read 除外パスは大きくても通す: ${_f}" "$(nd_readf r2 p "{\"file_path\":\"${ND_BIG}/${_f}\"}")"
+done
+/usr/bin/head -c 40000 /dev/zero | /usr/bin/tr '\0' 'a' > "${ND_BIG}/a\\nb.txt"
+assert 2 nudge-delegate.sh "Read バックスラッシュ入りのパスも 1 回止める" "$(nd_readf rb p "{\"file_path\":\"${ND_BIG}/a\\\\nb.txt\"}")"
+assert 0 nudge-delegate.sh "Read バックスラッシュ入りのパスも出し直しは通す" "$(nd_readf rb p "{\"file_path\":\"${ND_BIG}/a\\\\nb.txt\"}")"
+assert 0 nudge-delegate.sh "Read 無いファイルは通す" "$(nd_readf r2 p "{\"file_path\":\"${ND_BIG}/none.txt\"}")"
+assert 0 nudge-delegate.sh "Read agent_id 付きは通す" \
+    '{"session_id":"r3","prompt_id":"p","agent_id":"ag","tool_name":"Read","tool_input":{"file_path":"'"${ND_BIG}"'/big.txt"}}'
+assert 0 nudge-delegate.sh "Read の PostToolUse は何もしない" \
+    '{"hook_event_name":"PostToolUse","session_id":"r4","prompt_id":"p","tool_name":"Read","tool_input":{"file_path":"'"${ND_BIG}"'/big.txt"},"tool_response":"x"}'
+export LARGE_READ_NUDGE_BYTES=50000
+assert 0 nudge-delegate.sh "LARGE_READ_NUDGE_BYTES=50000 なら 4 万バイトは通す" "$(nd_readf r5 p "{\"file_path\":\"${ND_BIG}/big.txt\"}")"
+export LARGE_READ_NUDGE_BYTES=40000
+assert 2 nudge-delegate.sh "境目ちょうど（4 万バイト）は対象" "$(nd_readf r6 p "{\"file_path\":\"${ND_BIG}/big.txt\"}")"
+export LARGE_READ_NUDGE_BYTES=abc
+assert 2 nudge-delegate.sh "LARGE_READ_NUDGE_BYTES=abc は既定（3 万）に戻る" "$(nd_readf r7 p "{\"file_path\":\"${ND_BIG}/big.txt\"}")"
+unset LARGE_READ_NUDGE_BYTES
+command rm -rf "${ND_BIG}"
+
 for _i in 1 2 3 4 5; do
     assert 0 nudge-delegate.sh "slack_send_message は数えない (${_i})" "$(nd_read d p "mcp__plugin_slack_slack__slack_send_message")"
     assert 0 nudge-delegate.sh "notion-update-page は数えない (${_i})" "$(nd_read d p "mcp__notion__notion-update-page")"
 done
-for _i in 1 2 3; do
-    assert 0 nudge-delegate.sh "notion-fetch ${_i} 回目は通す" "$(nd_read n p "mcp__notion__notion-fetch")"
-done
-assert 2 nudge-delegate.sh "notion-fetch 4 回目は止める" "$(nd_read n p "mcp__notion__notion-fetch")"
 for _f in /r/a.md /home/u/.claude/projects/x/memory/m.go /sp/x/tool.go /tmp/q.go /private/tmp/q.go /home/u/.claude/pending-cmd/s.sh /home/u/.claude/plans/p.go; do
     for _i in 1 2 3 4 5 6 7; do
         assert 0 nudge-delegate.sh "除外パスは数えない: ${_f} (${_i})" "$(nd_edit e p "${_f}")"
@@ -1794,18 +1910,16 @@ if [ -f "${GUARD_HITS_LOG}" ] && /usr/bin/grep -q 'delegate-edit-nudged' "${GUAR
 else
     FAIL=$((FAIL + 1)); echo "  NG: 止めたら guard-hits.log に記録する"
 fi
-for _i in 1 2 3; do
-    printf '%s' "$(nd_read par p "${NDR}")" | bash "${HOOKS_DIR}/nudge-delegate.sh" >/dev/null 2>&1
-done
+printf '%s' "$(nd_post par p "${NDR}" "$(nd_str 30000)")" | bash "${HOOKS_DIR}/nudge-delegate.sh" >/dev/null 2>&1
 ND_RC="${TMP_ROOT}/nd-par-rc"
 for _i in 1 2 3 4; do
     ( printf '%s' "$(nd_read par p "${NDR}")" | bash "${HOOKS_DIR}/nudge-delegate.sh" >/dev/null 2>&1; echo $? >> "${ND_RC}" ) &
 done
 wait
 if [ "$(/usr/bin/grep -c '^2$' "${ND_RC}")" = "1" ]; then
-    PASS=$((PASS + 1)); echo "  ok: 並列 4 本の read は 1 本だけ止める"
+    PASS=$((PASS + 1)); echo "  ok: 並列 4 本の read（2 万字超）は 1 本だけ止める"
 else
-    FAIL=$((FAIL + 1)); echo "  NG: 並列 4 本の read は 1 本だけ止める ($(/usr/bin/tr '\n' ' ' < "${ND_RC}"))"
+    FAIL=$((FAIL + 1)); echo "  NG: 並列 4 本の read（2 万字超）は 1 本だけ止める ($(/usr/bin/tr '\n' ' ' < "${ND_RC}"))"
 fi
 mkdir -p "${DELEGATE_NUDGE_STATE_DIR}/stale.lock"
 /usr/bin/touch -t 202001010000 "${DELEGATE_NUDGE_STATE_DIR}/stale.lock"

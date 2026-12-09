@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Claude Code PreToolUse hook (Slack/Notion の読み取り MCP と Edit|Write|MultiEdit|NotebookEdit)
-# main セッションが 1 依頼（prompt_id）の中で読み取り・編集をやりすぎたとき、
-# 委譲を促すために 1 依頼につき 1 回だけ止める（exit 2）。出し直せば通る。
-# ガードではなく速度を落とす目安。サブエージェント（agent_id 付き）は対象外。
+# Claude Code PreToolUse / PostToolUse hook
+#  - Slack/Notion の読み取り MCP: PostToolUse で読んだ字数を記録し、PreToolUse で
+#    1 依頼（prompt_id）の合計が境目（既定 2 万字、止めたあとはそこから 4 万字ごと）以上なら止める
+#  - Edit|Write|MultiEdit|NotebookEdit: 3 ファイル目か 6 回目で止める
+#  - Read: 大きいファイル（既定 3 万バイト以上）を範囲指定なしで読むとき、ファイルごとに 1 回止める
+# main セッションが読み取り・編集をやりすぎたとき、委譲を促すために止める（exit 2）。
+# 出し直せば通る。ガードではなく速度を落とす目安。サブエージェント（agent_id 付き）は対象外。
+# PostToolUse では記録だけして必ず exit 0。
 
 set -u
 
@@ -39,6 +43,23 @@ session_id="$(jq_get '.session_id // empty')" || jq_fail $?
 [ -z "${session_id}" ] && exit 0
 tool_name="$(jq_get '.tool_name // empty')" || jq_fail $?
 [ -z "${tool_name}" ] && exit 0
+event="$(jq_get '.hook_event_name // empty')" || jq_fail $?
+post=0
+[ "${event}" = "PostToolUse" ] && post=1
+
+# 環境変数の数値を検査（数字のみ・0 でない・9 桁以内）。だめなら既定値
+num_or_default() {
+    _v="$1"
+    case "${_v}" in
+        ''|*[!0-9]*) printf '%s' "$2"; return ;;
+    esac
+    if [ "${#_v}" -le 9 ] && [ "${_v}" -gt 0 ]; then
+        # 先頭の 0 を落とす（"08" をそのまま $(( )) に入れると 8 進数として読まれて落ちる）
+        printf '%s' "$((10#${_v}))"
+    else
+        printf '%s' "$2"
+    fi
+}
 
 kind=""
 key=""
@@ -47,7 +68,27 @@ case "${tool_name}" in
         kind="read"; key="${tool_name}" ;;
     mcp__*notion*__notion-fetch*|mcp__*notion*__notion-search*|mcp__*notion*__notion-query*|mcp__*notion*__notion-get*|mcp__*notion*__notion-list*|mcp__*notion*__notion-view*|mcp__*notion*__notion-download*|mcp__*notion*__notion-connector-search*|mcp__*notion*__notion-memory-search*)
         kind="read"; key="${tool_name}" ;;
+    Read)
+        [ "${post}" -eq 1 ] && exit 0
+        file_path="$(jq_get '.tool_input.file_path // empty')" || jq_fail $?
+        [ -z "${file_path}" ] && exit 0
+        _ranged="$(jq_get '[.tool_input.offset, .tool_input.limit, .tool_input.pages] | map(select(. != null and . != "")) | length')" || jq_fail $?
+        [ "${_ranged:-0}" != "0" ] && exit 0
+        [ -f "${file_path}" ] || exit 0
+        case "${file_path}" in
+            */memory/*|*/skills/*|*/CLAUDE.md|*/MEMORY.md|*/.claude/plans/*|*/.claude/pending-cmd/*) exit 0 ;;
+        esac
+        _ext="$(printf '%s' "${file_path##*.}" | /usr/bin/tr 'A-Z' 'a-z')"
+        case "${_ext}" in
+            png|jpg|jpeg|gif|webp|pdf|ipynb|svg) exit 0 ;;
+        esac
+        big_limit="$(num_or_default "${LARGE_READ_NUDGE_BYTES:-}" 30000)"
+        file_bytes="$(/usr/bin/wc -c < "${file_path}" 2>/dev/null | /usr/bin/tr -d ' ')"
+        case "${file_bytes}" in ''|*[!0-9]*) exit 0 ;; esac
+        [ "${file_bytes}" -lt "${big_limit}" ] && exit 0
+        kind="bigread"; key="${file_path}" ;;
     Edit|Write|MultiEdit|NotebookEdit)
+        [ "${post}" -eq 1 ] && exit 0
         if [ "${tool_name}" = "NotebookEdit" ]; then
             file_path="$(jq_get '.tool_input.notebook_path // empty')" || jq_fail $?
         else
@@ -66,6 +107,19 @@ case "${tool_name}" in
         kind="edit"; key="${file_path}" ;;
     *) exit 0 ;;
 esac
+
+if [ "${post}" -eq 1 ]; then
+    [ "${kind}" = "read" ] || exit 0
+    size="$(jq_get '.tool_response
+        | def n: if type == "object" and ((.text | type) == "string") then (.text | length) else (tostring | length) end;
+          if . == null then 0
+          elif type == "string" then length
+          elif type == "array" then (map(n) | add // 0)
+          elif type == "object" then (if ((.content | type) == "array") then (.content | map(n) | add // 0) else (tostring | length) end)
+          else (tostring | length) end')" || size=0
+    case "${size}" in ''|*[!0-9]*) size=0 ;; esac
+    kind="size"; key="${size}"
+fi
 
 # --- 状態ファイル ---
 state_dir="${DELEGATE_NUDGE_STATE_DIR:-${HOME}/.claude/state/delegate-nudge}"
@@ -130,28 +184,53 @@ record() {
     printf '%s\t%s\t%s\n' "${safe_prompt}" "$1" "$2" >> "${state_file}" 2>/dev/null
 }
 
-if ! record "${kind}" "${safe_key}"; then
-    log_fail "state write failed"
-    exit 0
-fi
-
 already_nudged() {
     /usr/bin/awk -F '\t' -v k="$1" '$2 == "nudged" && $3 == k { f = 1 } END { exit f ? 0 : 1 }' "${state_file}" 2>/dev/null
 }
 
+if [ "${kind}" = "size" ]; then
+    record size "${key}" || log_fail "state write failed (size)"
+    exit 0
+fi
+
+if [ "${kind}" = "bigread" ]; then
+    # awk -v はバックスラッシュを解釈するので、パスは ENVIRON で渡す（\ を含むパスで出し直しが通らなくなる）
+    if NUDGE_KEY="${safe_key}" /usr/bin/awk -F '\t' '$2 == "bigread" && $3 == ENVIRON["NUDGE_KEY"] { f = 1 } END { exit f ? 0 : 1 }' "${state_file}" 2>/dev/null; then
+        exit 0
+    fi
+    record bigread "${safe_key}" || { log_fail "state write failed (bigread)"; exit 0; }
+    log_block "large-read-nudged" "${file_path}"
+    echo "読む量の目安: ${file_path} は約 $((file_bytes / 1000)) KB あり、全文が main の文脈に残って以降の毎ターンで読み直されます。offset / limit で範囲を絞るか、rg で該当行を探してから読んでください。調べものなら investigator / Explore に回せます。全文が要るなら、同じ呼び出しを出し直せば通ります（この依頼の中では、このファイルは以後止めません）。" >&2
+    exit 2
+fi
+
 if [ "${kind}" = "read" ]; then
-    reads="$(/usr/bin/awk -F '\t' '$2 == "read" { n++ } END { print n + 0 }' "${state_file}" 2>/dev/null)"
-    # 今回の分を記録済みなので、3 回読んだあとの 4 回目 = 記録数 4
-    if [ "${reads:-0}" -ge 4 ] && ! already_nudged read; then
-        record nudged read || { log_fail "state write failed (nudged)"; exit 0; }
+    first="$(num_or_default "${DELEGATE_NUDGE_READ_CHARS:-}" 20000)"
+    step="$(num_or_default "${DELEGATE_NUDGE_READ_STEP:-}" 40000)"
+    chars="$(/usr/bin/awk -F '\t' '$2 == "size" { n += $3 } END { printf "%d", n + 0 }' "${state_file}" 2>/dev/null)"
+    case "${chars}" in ''|*[!0-9]*) chars=0 ;; esac
+    # 次の境目は「前回止めた時点の合計 + step」。first + 回数 * step にすると、1 回の大きな読み取りや
+    # 並列の読み取りで合計が境目をいくつも飛び越えたとき、出し直しが続けて止まる
+    last_stop="$(/usr/bin/awk -F '\t' '$2 == "nudged" && $3 == "read" { m = $4 + 0; f = 1 } END { if (f) printf "%d", m }' "${state_file}" 2>/dev/null)"
+    case "${last_stop}" in
+        '') threshold="${first}" ;;
+        *[!0-9]*) exit 0 ;;
+        *) threshold=$((last_stop + step)) ;;
+    esac
+    if [ "${chars}" -ge "${threshold}" ]; then
+        record nudged "read	${chars}" || { log_fail "state write failed (nudged)"; exit 0; }
         log_block "delegate-read-nudged" "${tool_name}"
-        echo "委譲の目安（CLAUDE.md「作業の委譲先」）: この依頼の中で main が Slack・Notion を 3 回読みました。続けて読むなら、残りは investigator（Sonnet）にまとめて投げてください。読んだ中身は main の文脈に残り、以降の毎ターンで読み直されます。直後に書き込む・あと 1 回で終わるなど自分で読む理由があれば、同じ呼び出しを出し直せば通ります（この依頼の中では以後止めません）。" >&2
+        echo "委譲の目安（CLAUDE.md「作業の委譲先」）: この依頼の中で main が Slack・Notion から約 $(( (chars + 500) / 1000 )) 千字を読みました。続けて読むなら、残りは investigator（Sonnet）にまとめて投げてください。読んだ中身は main の文脈に残り、以降の毎ターンで読み直されます。直後に書き込む・あと 1 回で終わるなど自分で読む理由があれば、同じ呼び出しを出し直せば通ります（次に止めるのは、さらに約 $(( (step + 500) / 1000 )) 千字読んだあとです）。" >&2
         exit 2
     fi
     exit 0
 fi
 
 # edit
+if ! record "${kind}" "${safe_key}"; then
+    log_fail "state write failed"
+    exit 0
+fi
 calls="$(/usr/bin/awk -F '\t' '$2 == "edit" { n++ } END { print n + 0 }' "${state_file}" 2>/dev/null)"
 distinct="$(/usr/bin/awk -F '\t' '$2 == "edit" && !seen[$3]++ { n++ } END { print n + 0 }' "${state_file}" 2>/dev/null)"
 if { [ "${calls:-0}" -ge 6 ] || [ "${distinct:-0}" -ge 3 ]; } && ! already_nudged edit; then
