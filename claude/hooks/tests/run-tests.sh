@@ -1473,6 +1473,172 @@ if [ "$(printf '%s' "${JA_OUT}" | jq -r '.hookSpecificOutput.additionalContext' 
 else
     FAIL=$((FAIL + 1)); echo "  NG: 上限が数値でなければ既定の上限で出す (${JA_OUT})"
 fi
+# 全文を出すのはセッションの 1 回目と間隔ごと。あいだは 1 行だけ出す
+JA_STATE="${TMP_ROOT}/ja-state"
+JA_SHORT="${TMP_ROOT}/judgment-axes-short.md"
+printf '%s\n' 'あいだの依頼に出す 1 行' >| "${JA_SHORT}"
+JA_FULL_TXT="$(cat "${JA_FILE}")"
+JA_BIG_FILE="${TMP_ROOT}/judgment-axes-big.md"
+head -c 5000 /dev/zero | tr '\0' 'a' >| "${JA_BIG_FILE}"
+JA_SHORT_TXT="$(cat "${JA_SHORT}")"
+# ja_ctx <session_id> [環境変数...] → additionalContext の中身
+ja_ctx() {
+    _sid="$1"; shift
+    (cd "${TMP_ROOT}" && printf '{"session_id":"%s"}' "${_sid}" \
+        | env JUDGMENT_AXES_FILE="${JA_FILE}" JUDGMENT_AXES_SHORT_FILE="${JA_SHORT}" JUDGMENT_AXES_STATE_DIR="${JA_STATE}" "$@" \
+            bash "${HOOKS_DIR}/inject-judgment-axes.sh" 2>/dev/null) \
+        | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null
+}
+ja_expect() {
+    if [ "$2" = "$3" ]; then
+        PASS=$((PASS + 1)); echo "  ok: $1"
+    else
+        FAIL=$((FAIL + 1)); echo "  NG: $1 (got: $3)"
+    fi
+}
+ja_expect "1 回目は全文" "${JA_FULL_TXT}" "$(ja_ctx ja-s1 JUDGMENT_AXES_REFRESH=3)"
+ja_expect "2 回目は 1 行" "${JA_SHORT_TXT}" "$(ja_ctx ja-s1 JUDGMENT_AXES_REFRESH=3)"
+ja_expect "3 回目も 1 行" "${JA_SHORT_TXT}" "$(ja_ctx ja-s1 JUDGMENT_AXES_REFRESH=3)"
+ja_expect "間隔に達した 4 回目は全文を出し直す" "${JA_FULL_TXT}" "$(ja_ctx ja-s1 JUDGMENT_AXES_REFRESH=3)"
+ja_expect "別のセッションの 1 回目は全文" "${JA_FULL_TXT}" "$(ja_ctx ja-s2 JUDGMENT_AXES_REFRESH=3)"
+ja_ctx ja-s3 JUDGMENT_AXES_SHORT_FILE="${TMP_ROOT}/no-such-short.md" >/dev/null
+JA_OUT="$(ja_ctx ja-s3 JUDGMENT_AXES_SHORT_FILE="${TMP_ROOT}/no-such-short.md")"
+case "${JA_OUT}" in
+    *"${JA_FILE}"*) JA_HAS_PATH=1 ;;
+    *) JA_HAS_PATH=0 ;;
+esac
+if [ "${JA_HAS_PATH}" -eq 1 ] && [ "${JA_OUT}" != "${JA_FULL_TXT}" ] && [ "$(printf '%s\n' "${JA_OUT}" | wc -l | tr -d ' ')" = "1" ]; then
+    PASS=$((PASS + 1)); echo "  ok: 1 行のファイルが無ければ、全文の場所を指す 1 行を出す"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: 1 行のファイルが無ければ、全文の場所を指す 1 行を出す (${JA_OUT})"
+fi
+ja_ctx '../ja-escape' >/dev/null
+ja_expect "session_id が不正なら毎回全文" "${JA_FULL_TXT}" "$(ja_ctx '../ja-escape')"
+if [ ! -e "${TMP_ROOT}/ja-escape" ] && [ ! -e "${JA_STATE}/../ja-escape" ]; then
+    PASS=$((PASS + 1)); echo "  ok: 不正な session_id で状態ディレクトリの外に書かない"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: 不正な session_id で状態ディレクトリの外に書かない"
+fi
+# 状態ディレクトリを作れない（親がファイル）ときは、数えられないので毎回全文
+ja_ctx ja-s4 JUDGMENT_AXES_STATE_DIR="${JA_FILE}/state" >/dev/null
+ja_expect "回数を書けなければ毎回全文" "${JA_FULL_TXT}" "$(ja_ctx ja-s4 JUDGMENT_AXES_STATE_DIR="${JA_FILE}/state")"
+if [ -f "${HOOKS_ERROR_LOG}" ] && /usr/bin/grep -q 'inject-judgment-axes.sh: 回数を書けない' "${HOOKS_ERROR_LOG}"; then
+    PASS=$((PASS + 1)); echo "  ok: 回数を書けないときは hooks-error.log に痕跡を残す"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: 回数を書けないときは hooks-error.log に痕跡を残す"
+fi
+ja_ctx ja-s5 JUDGMENT_AXES_REFRESH=abc >/dev/null
+ja_expect "間隔が数値でなければ既定の間隔（2 回目は 1 行）" "${JA_SHORT_TXT}" "$(ja_ctx ja-s5 JUDGMENT_AXES_REFRESH=abc)"
+ja_ctx ja-s6 JUDGMENT_AXES_REFRESH=0 >/dev/null
+ja_expect "間隔が 0 でも既定の間隔（2 回目は 1 行）" "${JA_SHORT_TXT}" "$(ja_ctx ja-s6 JUDGMENT_AXES_REFRESH=0)"
+ja_ctx ja-s7 JUDGMENT_AXES_REFRESH=1 >/dev/null
+ja_expect "間隔が 1 なら毎回全文" "${JA_FULL_TXT}" "$(ja_ctx ja-s7 JUDGMENT_AXES_REFRESH=1)"
+ja_expect "上限の桁が多すぎれば既定の上限に戻す（上限を超えた全文は出さない）" "" "$(ja_ctx ja-s9 JUDGMENT_AXES_FILE="${JA_BIG_FILE}" JUDGMENT_AXES_MAX=99999999999999999999)"
+printf '%s\n' 'x' >| "${JA_STATE}/ja-broken"
+ja_expect "回数のファイルが壊れていたら 1 回目として全文" "${JA_FULL_TXT}" "$(ja_ctx ja-broken)"
+printf '%s\n' '5' >| "${JA_STATE}/ja-old-session"
+/usr/bin/touch -t 202001010000 "${JA_STATE}/ja-old-session"
+ja_ctx ja-s8 >/dev/null
+if [ ! -e "${JA_STATE}/ja-old-session" ] && [ -f "${JA_STATE}/ja-s1" ]; then
+    PASS=$((PASS + 1)); echo "  ok: 終わったセッションの古い回数は片付け、新しい分は残す"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: 終わったセッションの古い回数は片付け、新しい分は残す"
+fi
+
+echo "== handoff-prune.sh =="
+# 本物の ~/.claude/projects は触らせない。CLAUDE_PROJECTS_DIR でテスト用の置き場を渡す
+HP_SCRIPT="${HOOKS_DIR}/../scripts/handoff-prune.sh"
+HP_ROOT="${TMP_ROOT}/hp-projects"
+HP_MEM="${HP_ROOT}/-repo-a/memory"
+mkdir -p "${HP_MEM}/archive" "${HP_ROOT}/-repo-b"
+printf '%s\n' '# Memory Index' '' '- [規則](rule.md) — 残す' '- [newの引き継ぎ](handoff-new.md) — 新しい' '- [oldの引き継ぎ](handoff-old.md) — 古い' >| "${HP_MEM}/MEMORY.md"
+for _f in handoff-new.md handoff-old.md rule.md archive/handoff-gone.md archive/note.md; do
+    printf '%s\n' 'x' >| "${HP_MEM}/${_f}"
+done
+/usr/bin/touch -t 202001010000 "${HP_MEM}/handoff-old.md" "${HP_MEM}/rule.md" "${HP_MEM}/archive/handoff-gone.md" "${HP_MEM}/archive/note.md"
+hp_run() { env CLAUDE_PROJECTS_DIR="${HP_ROOT}" "$@" bash "${HP_SCRIPT}"; }
+# hp_check <説明> <条件の結果。0 なら ok>
+hp_check() {
+    if [ "$2" -eq 0 ]; then
+        PASS=$((PASS + 1)); echo "  ok: $1"
+    else
+        FAIL=$((FAIL + 1)); echo "  NG: $1"
+    fi
+}
+HP_OUT="$(env CLAUDE_PROJECTS_DIR="${HP_ROOT}" bash "${HP_SCRIPT}" --dry-run 2>&1)"
+{ [ -f "${HP_MEM}/handoff-old.md" ] && [ -f "${HP_MEM}/archive/handoff-gone.md" ] && /usr/bin/grep -q "handoff-old.md" "${HP_MEM}/MEMORY.md"; } && HP_R=0 || HP_R=1
+hp_check "dry-run は何も動かさない" "${HP_R}"
+case "${HP_OUT}" in
+    *"archive へ 1 件・削除 2 件"*) HP_OK=1 ;;
+    *) HP_OK=0 ;;
+esac
+{ [ "${HP_OK}" -eq 1 ]; } && HP_R=0 || HP_R=1
+hp_check "dry-run は対象の件数を出す（移した直後に削除される分も数える）" "${HP_R}"
+# 削除までの日数を延ばして、archive への移動だけを見る
+hp_run HANDOFF_ARCHIVE_DAYS=9999 >/dev/null 2>&1
+{ [ ! -e "${HP_MEM}/handoff-old.md" ] && [ -f "${HP_MEM}/archive/handoff-old.md" ]; } && HP_R=0 || HP_R=1
+hp_check "古い引き継ぎを archive へ移す" "${HP_R}"
+{ ! /usr/bin/grep -q "handoff-old.md" "${HP_MEM}/MEMORY.md"; } && HP_R=0 || HP_R=1
+hp_check "移した引き継ぎの行を索引から消す" "${HP_R}"
+{ /usr/bin/grep -q "rule.md" "${HP_MEM}/MEMORY.md" && /usr/bin/grep -q "handoff-new.md" "${HP_MEM}/MEMORY.md" && [ "$(wc -l < "${HP_MEM}/MEMORY.md" | tr -d " ")" = "4" ]; } && HP_R=0 || HP_R=1
+hp_check "索引の他の行は残す" "${HP_R}"
+{ [ -f "${HP_MEM}/handoff-new.md" ] && [ -f "${HP_MEM}/rule.md" ]; } && HP_R=0 || HP_R=1
+hp_check "新しい引き継ぎと引き継ぎ以外の memory は動かさない" "${HP_R}"
+{ [ -f "${HP_MEM}/archive/handoff-gone.md" ]; } && HP_R=0 || HP_R=1
+hp_check "削除の日数に届かない archive は残す" "${HP_R}"
+hp_run >/dev/null 2>&1
+HP_RC=$?
+{ [ "${HP_RC}" -eq 0 ] && [ ! -e "${HP_MEM}/archive/handoff-gone.md" ] && [ ! -e "${HP_MEM}/archive/handoff-old.md" ]; } && HP_R=0 || HP_R=1
+hp_check "archive の古い引き継ぎを削除する" "${HP_R}"
+{ [ -f "${HP_MEM}/archive/note.md" ]; } && HP_R=0 || HP_R=1
+hp_check "archive の引き継ぎ以外は削除しない" "${HP_R}"
+# 人が書き換えた「](./handoff-<名前>.md)」の形の行も消す
+printf '%s\n' 'x' >| "${HP_MEM}/handoff-dot.md"
+/usr/bin/touch -t 202001010000 "${HP_MEM}/handoff-dot.md"
+printf '%s\n' '- [dotの引き継ぎ](./handoff-dot.md) — 古い' >> "${HP_MEM}/MEMORY.md"
+hp_run HANDOFF_ARCHIVE_DAYS=9999 >/dev/null 2>&1
+{ [ -f "${HP_MEM}/archive/handoff-dot.md" ] && ! /usr/bin/grep -q "handoff-dot.md" "${HP_MEM}/MEMORY.md"; } && HP_R=0 || HP_R=1
+hp_check "./ 付きで書かれた索引の行も消す" "${HP_R}"
+# 索引を書き換えられないとき（索引がディレクトリ以外で読めない）は移さず、次の回にやり直せる
+printf '%s\n' 'x' >| "${HP_MEM}/handoff-retry.md"
+/usr/bin/touch -t 202001010000 "${HP_MEM}/handoff-retry.md"
+printf '%s\n' '- [retryの引き継ぎ](handoff-retry.md) — 古い' >> "${HP_MEM}/MEMORY.md"
+chmod 000 "${HP_MEM}/MEMORY.md"
+hp_run HANDOFF_ARCHIVE_DAYS=9999 >/dev/null 2>&1
+HP_RC=$?
+chmod 644 "${HP_MEM}/MEMORY.md"
+{ [ "${HP_RC}" -eq 1 ] && [ -f "${HP_MEM}/handoff-retry.md" ] && [ ! -e "${HP_MEM}/archive/handoff-retry.md" ] && /usr/bin/grep -q "handoff-retry.md" "${HP_MEM}/MEMORY.md"; } && HP_R=0 || HP_R=1
+hp_check "索引を書き換えられなければ移さず exit 1（ファイルも行も残る）" "${HP_R}"
+hp_run HANDOFF_ARCHIVE_DAYS=9999 >/dev/null 2>&1
+{ [ -f "${HP_MEM}/archive/handoff-retry.md" ] && ! /usr/bin/grep -q "handoff-retry.md" "${HP_MEM}/MEMORY.md"; } && HP_R=0 || HP_R=1
+hp_check "次の回に索引と移動の両方をやり直す" "${HP_R}"
+# 別の handoff-prune が動いているあいだは何もしない（印はそのまま残す）
+printf '%s\n' 'x' >| "${HP_MEM}/handoff-lock.md"
+/usr/bin/touch -t 202001010000 "${HP_MEM}/handoff-lock.md"
+mkdir "${HP_ROOT}/.handoff-prune.lock"
+hp_run HANDOFF_ARCHIVE_DAYS=9999 >/dev/null 2>&1
+HP_RC=$?
+{ [ "${HP_RC}" -eq 0 ] && [ -f "${HP_MEM}/handoff-lock.md" ] && [ -d "${HP_ROOT}/.handoff-prune.lock" ]; } && HP_R=0 || HP_R=1
+hp_check "別の handoff-prune が動いていれば何もせず exit 0" "${HP_R}"
+# 10 分より古い印は落ちた回の残りとみなして取り直し、終わったら印を消す
+/usr/bin/touch -t 202001010000 "${HP_ROOT}/.handoff-prune.lock"
+hp_run HANDOFF_ARCHIVE_DAYS=9999 >/dev/null 2>&1
+{ [ -f "${HP_MEM}/archive/handoff-lock.md" ] && [ ! -e "${HP_ROOT}/.handoff-prune.lock" ]; } && HP_R=0 || HP_R=1
+hp_check "古い印は取り直して片付け、終わったら印を消す" "${HP_R}"
+{ [ -z "$(command ls -A "${HP_MEM}" | /usr/bin/grep 'MEMORY.md.prune' || true)" ]; } && HP_R=0 || HP_R=1
+hp_check "書きかけの索引を残さない" "${HP_R}"
+hp_run HANDOFF_KEEP_DAYS=0 HANDOFF_ARCHIVE_DAYS=abc >/dev/null 2>&1
+{ [ -f "${HP_MEM}/handoff-new.md" ]; } && HP_R=0 || HP_R=1
+hp_check "日数が 0・数値でないときは既定に戻す（新しい引き継ぎを消さない）" "${HP_R}"
+env CLAUDE_PROJECTS_DIR="${HP_ROOT}" bash "${HP_SCRIPT}" --force >/dev/null 2>&1
+HP_RC=$?
+{ [ "${HP_RC}" -eq 64 ] && [ -f "${HP_MEM}/handoff-new.md" ]; } && HP_R=0 || HP_R=1
+hp_check "知らない引数は exit 64 で何もしない" "${HP_R}"
+env CLAUDE_PROJECTS_DIR="${TMP_ROOT}/no-such-projects" bash "${HP_SCRIPT}" >/dev/null 2>&1
+HP_RC=$?
+{ [ "${HP_RC}" -eq 0 ]; } && HP_R=0 || HP_R=1
+hp_check "置き場が無ければ exit 0" "${HP_R}"
+
 echo "== nudge-delegate.sh =="
 export DELEGATE_NUDGE_STATE_DIR="${TMP_ROOT}/delegate-nudge"
 nd_read() { printf '{"session_id":"%s","prompt_id":"%s","tool_name":"%s","tool_input":{}}' "$1" "$2" "$3"; }

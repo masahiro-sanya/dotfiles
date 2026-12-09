@@ -166,11 +166,24 @@ for catalog in "$DOTFILES_DIR/claude/failure-catalog/"*.md; do
     [ -f "$catalog" ] && backup_and_link "$catalog" "$HOME/.claude/failure-catalog/$(basename "$catalog")"
 done
 
-# Claude Code rules (~/.claude/rules/*.md は CLAUDE.md と同列に毎セッション読まれる。レビューの型など、CLAUDE.md から切り出した規約)
+# Claude Code rules (~/.claude/rules/*.md は CLAUDE.md と同列に、全セッション・全サブエージェントの文脈に毎回入る。
+# 置くのは常に効かせたい規約だけ。場面が決まっているものはスキルへ置く。レビューの型は review-push スキルへ移した)
 echo "--- Claude Code Rules ---"
 mkdir -p "$HOME/.claude/rules"
 for rule in "$DOTFILES_DIR/claude/rules/"*.md; do
     [ -f "$rule" ] && backup_and_link "$rule" "$HOME/.claude/rules/$(basename "$rule")"
+done
+# リポから消した rule のリンク切れを残さない（残ると読めないパスが毎回の起動で引かれる）
+for link in "$HOME/.claude/rules/"*.md; do
+    if [ -L "$link" ] && [ ! -e "$link" ]; then
+        # 消すのはこのリポを指していたリンクだけ（手で置いた別の場所へのリンクは触らない）
+        case "$(readlink "$link")" in
+            "$DOTFILES_DIR/claude/rules/"*)
+                rm -f "$link"
+                echo "  removed stale link: $link"
+                ;;
+        esac
+    fi
 done
 
 # Claude Code scripts (CLAUDE.md や .zshrc から `~/.claude/scripts/...` として参照される補助スクリプト)
