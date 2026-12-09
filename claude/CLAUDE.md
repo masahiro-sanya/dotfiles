@@ -6,6 +6,7 @@
 - テストを無効化・スキップしない
 - コードを変えたら締めに検証を通す。commit / push は `/review-push`（レビュー収束 → verify-runner で test / lint / build）を経由する。主要プロダクトリポは `.claude-review-gate` を置いてあるので、未通過の push は hook が止める。検証を回さずにコミットしたときは、回さなかった理由を報告に必ず書く（黙って飛ばさない）
 - AI レビューはローカルで緑にしてから CI へ回す。CI レビューを複数 PR で同時に走らせない（`CLAUDE_TOKEN` が 429 で落ちる）ので、**1 本ずつ投げて結果を見てから次へ行く**。ローカルで「レビュー済み」と言うときは、記憶で差分を眺めるのでなく `docs/rules/*.md` 等の規約を開き直して実際にやり直す
+- 再試行・時間の窓・上限・人が付ける印・外部 API の失敗のどれかに触れる差分をレビューする前に、`~/.claude/skills/review-push/review-scenarios.md`（5 シナリオ）を読む。/review-push を通さないレビューでも同じ
 - 一時ファイルは作業後に削除
 - 並行作業・別ブランチへの cherry-pick / マージ・破壊的な実験は git worktree を切って行う。同じチェックアウトを複数セッションで共有しない（他セッションの未コミット変更を巻き込む事故の元）。superpowers の using-git-worktrees skill、EnterWorktree / ExitWorktree、サブエージェントの `isolation: "worktree"` を使う。現ブランチ上の小さな単発編集は例外
 - worktree の置き場と名前は 1 つに揃える。**リポジトリ群と同じ親の `worktrees/` 配下**（例: `~/src/<group>/worktrees/`）に、**`<リポ名>-wt<連番>`**（例: `<repo>-wt1`）で作る。チケット番号やブランチ名を入れない（同じ worktree を別チケットで使い回すと名前とブランチがずれて、何が入っているか分からなくなる）。中身は名前ではなく `git worktree list` のブランチ表示で見る

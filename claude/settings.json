@@ -1,5 +1,19 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "skillListingBudgetFraction": 0.005,
+  "skillOverrides": {
+    "dataviz": "name-only",
+    "claude-api": "name-only",
+    "update-config": "name-only",
+    "claude-approvals": "name-only",
+    "schedule": "name-only",
+    "run": "name-only",
+    "loop": "name-only",
+    "plugin-authoring": "name-only",
+    "workflow-authoring": "name-only",
+    "keybindings-help": "name-only",
+    "fewer-permission-prompts": "name-only"
+  },
   "remoteControlAtStartup": true,
   "permissions": {
     "allow": [
