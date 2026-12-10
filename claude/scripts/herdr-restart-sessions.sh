@@ -3,13 +3,17 @@
 # （/morning の「他セッションの開き直し」から呼ぶ。手で叩いてもよい）
 #
 # 使い方: herdr-restart-sessions.sh [--close] <pane_id> [[--close] <pane_id>]...
-#   --close を前に付けたペインは、開き直さずに閉じる
+#   --close を前に付けたペインは、引き継ぎを書かせず開き直さずに閉じる
+#   （/morning は前回開いてから指示 0 のペインに付ける。前の引き継ぎはそのまま残る）
 #
 # ペインごとに次を順に行う。
 #   1. /handoff 書く を送り、引き継ぎファイル（<リポの memory>/handoff-<セッション名>.md）が書き直されるのを待つ
+#      （--close のペインは飛ばす）
 #   2. /exit を送り、ペインに claude のプロセスが残っていないことを確かめる
 #      （バックグラウンドの処理が残っていて確認画面が出たら、Esc で閉じて止める）
-#   3. 同じセッション名で claude を開き直し、/handoff 読むだけ で引き継ぎを読ませる
+#   3. 同じセッション名で claude を開き直す。引き継ぎはここでは読ませない
+#      （開いた直後に全ペインが引き継ぎを読むと、その日触らないペインの分まで文脈と使用量を食う。
+#      使い始めるときにユーザーが /handoff を打って読む）
 #      --close のペインは開き直さずにペインを閉じ、ワークスペースが空になればそれも閉じる
 #      （開き直しただけで使われないセッションが、1 本あたり MCP サーバー込みで 1GB 近く使い続けるため）
 #
@@ -22,9 +26,7 @@
 # - 途中で詰まったペインはそこで止めて次のペインへ進む。止めたペインは開き直さない
 #   （引き継ぎを書けていないセッションを閉じると、作業の続きが消える）
 # - 同じリポのセッションは引き継ぎを書くところまで 1 つずつ、別のリポは並べて流す。同じ memory の
-#   MEMORY.md を同時に書き換えさせないため。開き直したあとの読み込みは引き継ぎも MEMORY.md も
-#   書かないので、その終わりは待たずに次のペインへ進む（待つのは裏に回す）。
-#   読み込みが流す git fetch 等は、同じリポの次のペインの処理と重なりうる
+#   MEMORY.md を同時に書き換えさせないため
 # - 自分自身のペイン（HERDR_PANE_ID）は対象にしない
 # - macOS 標準 bash 3.2 互換で書く
 
@@ -35,7 +37,6 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:${HOME}/.local/bin:${PATH}"
 # 待ち時間（ミリ秒）
 HANDOFF_TIMEOUT_MS=900000
 START_TIMEOUT_MS=90000
-READ_TIMEOUT_MS=600000
 
 # 抜けたあと claude のプロセスが消えるまで待つ回数（2 秒ごと）
 EXIT_POLLS=30
@@ -162,11 +163,11 @@ close_pane() {
     _name="$2"
     _ws="$3"
     if ! herdr pane close "${_pane}" >/dev/null 2>&1; then
-        result "${_pane}" "${_name}" "要確認: 引き継ぎを書いて claude は終了したが、ペインを閉じられずシェルが残っている"
+        result "${_pane}" "${_name}" "要確認: claude は終了したが（前の引き継ぎは残っている）、ペインを閉じられずシェルが残っている"
         return
     fi
     if [ -z "${_ws}" ]; then
-        result "${_pane}" "${_name}" "閉じた: 引き継ぎを書いて終了"
+        result "${_pane}" "${_name}" "閉じた: 前の引き継ぎを残して終了"
         return
     fi
     # ほかのペインが残るワークスペースは閉じない。herdr は失敗を JSON（.error）で stderr に返すので、
@@ -177,23 +178,23 @@ close_pane() {
         | jq -rR 'fromjson? | if (.result.panes | type) == "array" then (.result.panes | length)
                  elif .error.code == "workspace_not_found" then "gone" else empty end' 2>/dev/null | head -1)"
     if [ "${_panes}" = "gone" ]; then
-        result "${_pane}" "${_name}" "閉じた: 引き継ぎを書いて終了（最後のペインだったのでワークスペース ${_ws} も消えた）"
+        result "${_pane}" "${_name}" "閉じた: 前の引き継ぎを残して終了（最後のペインだったのでワークスペース ${_ws} も消えた）"
         return
     fi
     if [ -z "${_panes}" ]; then
-        result "${_pane}" "${_name}" "閉じた: 引き継ぎを書いて終了（ワークスペース ${_ws} は一覧を読めないので閉じていない）"
+        result "${_pane}" "${_name}" "閉じた: 前の引き継ぎを残して終了（ワークスペース ${_ws} は一覧を読めないので閉じていない）"
         return
     fi
     # 件数 0 は、空のワークスペースを残す herdr の版への備え（0.9.5 は自分で消すのでここに来ない）
     if [ "${_panes}" != "0" ]; then
-        result "${_pane}" "${_name}" "閉じた: 引き継ぎを書いて終了（ワークスペース ${_ws} はほかのペインが残るので閉じていない）"
+        result "${_pane}" "${_name}" "閉じた: 前の引き継ぎを残して終了（ワークスペース ${_ws} はほかのペインが残るので閉じていない）"
         return
     fi
     if ! herdr workspace close "${_ws}" >/dev/null 2>&1; then
-        result "${_pane}" "${_name}" "閉じた: 引き継ぎを書いて終了（空のワークスペース ${_ws} は閉じられなかった）"
+        result "${_pane}" "${_name}" "閉じた: 前の引き継ぎを残して終了（空のワークスペース ${_ws} は閉じられなかった）"
         return
     fi
-    result "${_pane}" "${_name}" "閉じた: 引き継ぎを書いて終了（空になったワークスペース ${_ws} も閉じた）"
+    result "${_pane}" "${_name}" "閉じた: 前の引き継ぎを残して終了（空になったワークスペース ${_ws} も閉じた）"
 }
 
 restart_pane() {
@@ -230,23 +231,31 @@ restart_pane() {
     fi
 
     # 1. 引き継ぎを書かせる。引数なしだと、会話の最初の発話のときに「読む」で動くので「書く」を付ける
-    if ! herdr agent prompt "${_pane}" "/handoff 書く" >/dev/null 2>&1; then
-        result "${_pane}" "${_name}" "停止: /handoff を送れなかった"
-        return
-    fi
-    _status="$(wait_turn "${_pane}" "${_before}" "${HANDOFF_TIMEOUT_MS}")"
-    if [ "${_status}" != "idle" ]; then
-        result "${_pane}" "${_name}" "停止: /handoff のあと ${_status}（ペインを開いて確かめる）"
-        return
-    fi
-    if [ ! -f "${_file}" ] || [ ! "${_file}" -nt "${_stamp}" ]; then
-        result "${_pane}" "${_name}" "停止: ${_file} が書き直されていない"
-        return
+    #    閉じるペインは前回開いてから使われていない（指示 0）ので書かせない。書く中身が無く、
+    #    前の引き継ぎ（開き直したあと読まれていない）を空で上書きしてしまうため
+    local _kept
+    if [ "${_mode}" = "close" ]; then
+        _kept="引き継ぎは前のまま"
+    else
+        _kept="引き継ぎは書けている"
+        if ! herdr agent prompt "${_pane}" "/handoff 書く" >/dev/null 2>&1; then
+            result "${_pane}" "${_name}" "停止: /handoff を送れなかった"
+            return
+        fi
+        _status="$(wait_turn "${_pane}" "${_before}" "${HANDOFF_TIMEOUT_MS}")"
+        if [ "${_status}" != "idle" ]; then
+            result "${_pane}" "${_name}" "停止: /handoff のあと ${_status}（ペインを開いて確かめる）"
+            return
+        fi
+        if [ ! -f "${_file}" ] || [ ! "${_file}" -nt "${_stamp}" ]; then
+            result "${_pane}" "${_name}" "停止: ${_file} が書き直されていない"
+            return
+        fi
     fi
 
     # 2. 抜ける。herdr の表示は抜けたあとも claude のまま残るので、プロセスで確かめる
     if ! herdr agent prompt "${_pane}" "/exit" >/dev/null 2>&1; then
-        result "${_pane}" "${_name}" "停止: /exit を送れなかった（引き継ぎは書けている）"
+        result "${_pane}" "${_name}" "停止: /exit を送れなかった（${_kept}）"
         return
     fi
     local _i _dialog _read_failed
@@ -272,9 +281,9 @@ restart_pane() {
             # 読んだあとで人が選んで抜けていたら、Esc はシェルに入っている。残ったと報告しない
             sleep 1
             if only_shell_left "${_pane}"; then
-                result "${_pane}" "${_name}" "要確認: 確認画面を閉じる前に claude が抜けていた（開き直していない。引き継ぎは書けている）"
+                result "${_pane}" "${_name}" "要確認: 確認画面を閉じる前に claude が抜けていた（開き直していない。${_kept}）"
             else
-                result "${_pane}" "${_name}" "停止: バックグラウンドの処理が残っている（止めるかはペインで決める。引き継ぎは書けている）"
+                result "${_pane}" "${_name}" "停止: バックグラウンドの処理が残っている（止めるかはペインで決める。${_kept}）"
             fi
             return
         fi
@@ -294,11 +303,11 @@ restart_pane() {
         return
     fi
 
-    # 3. 同じ名前で開き直し、引き継ぎを読ませる（読んだところで止まる）。
+    # 3. 同じ名前で開き直す。引き継ぎは読ませない（使い始めにユーザーが /handoff で読む）。
     #    ここから先で確かめられなかったものは、前の claude はもう閉じているので「要確認」にする
     #    （「開き直した」に数えない）
     #    モデルは前のセッションが /model で選んだもの（settings.json に残る）を引き継がず、opus で開く
-    if ! herdr pane run "${_pane}" "claude -n ${_name} --model opus --permission-mode auto '/handoff 読むだけ'" >/dev/null 2>&1; then
+    if ! herdr pane run "${_pane}" "claude -n ${_name} --model opus --permission-mode auto" >/dev/null 2>&1; then
         result "${_pane}" "${_name}" "要確認: claude を起動できなかった（閉じたままのペイン）"
         return
     fi
@@ -306,18 +315,7 @@ restart_pane() {
         result "${_pane}" "${_name}" "要確認: claude の起動を確かめられない（ペインを開いて確かめる）"
         return
     fi
-    # 完了番号は、起動したあとの新しいセッションの値を基準にする（閉じる前の値は表示が残っているだけ）
-    _before="$(agent_state "${_pane}" | cut -f2)"
-    # 読み込み（/handoff 読むだけ）は引き継ぎファイルも MEMORY.md も書かないので、終わるのを待たずに
-    # 同じリポの次のペインへ進む。待つのは裏に回し、流れの終わりでまとめて待つ
-    (
-        _status="$(wait_turn "${_pane}" "${_before}" "${READ_TIMEOUT_MS}")"
-        if [ "${_status}" != "idle" ]; then
-            result "${_pane}" "${_name}" "要確認: 開き直したが読み込みのあと ${_status}（ペインを開いて確かめる）"
-            exit 0
-        fi
-        result "${_pane}" "${_name}" "開き直した: 引き継ぎを読んで待機中"
-    ) &
+    result "${_pane}" "${_name}" "開き直した: 待機中（引き継ぎは /handoff で読む）"
 }
 
 # 対象を確かめ、"<memory>\t<pane>\t<name>\t<reopen|close>\t<ワークスペース>\t<完了番号>" の行にする
@@ -379,7 +377,7 @@ while IFS= read -r mem; do
     _n=$((_n + 1))
     awk -F'\t' -v m="${mem}" '$1 == m' "${WORK_DIR}/targets" > "${WORK_DIR}/queue-${_n}"
     (
-        # 親から止められたら、裏で読み込みを待っている分も止める（サブシェルは親の trap を引き継がない）。
+        # 親から止められたら、この流れも残りのペインへ進まずに抜ける（サブシェルは親の trap を引き継がない）。
         # 親は TERM で止めに来る。& で裏に回したサブシェルは INT を無視したまま始まり trap できないので、TERM だけ受ける
         trap 'kill $(jobs -p) 2>/dev/null; exit 143' TERM
         while IFS= read -r line; do
@@ -392,8 +390,6 @@ while IFS= read -r mem; do
             # herdr に while の入力を食わせない
             restart_pane "${pane}" "${name}" "${mem}" "${mode}" "${ws}" "${seq0}" < /dev/null
         done < "${WORK_DIR}/queue-${_n}"
-        # 裏に回した読み込みの待ちが全部終わってから流れを閉じる（結果の一覧に載せ漏れないように）
-        wait
     ) &
 done < "${WORK_DIR}/mems"
 wait
