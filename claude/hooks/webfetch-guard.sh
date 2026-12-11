@@ -2,7 +2,7 @@
 # webfetch-guard.sh — PreToolUse hook (WebFetch)
 # WebFetch は sandbox の network.allowedDomains 対象外 = 任意ホストへの GET exfil 経路。
 # (1) URL に既知の秘密パターン(APIキー/トークン/秘密鍵/JWT) → ask（許可ドメインでも）
-# (2) host が webfetch-allowed-domains.txt に一致 → allow
+# (2) host が webfetch-allowed-domains.txt に一致 → allow（host/path/ の行は host 完全一致＋パス前方一致）
 # (3) 未知ドメイン: 外送ペイロードを評価
 #     (3a) https・userinfo無し・クエリ無し・IP/punycode無し・長い不透明トークン無し
 #          = 外送帯域ほぼゼロの GET → allow（payload-aware な狭い緩和 / v1.15.2）
@@ -59,11 +59,23 @@ allow_stream() {
   [ -f "$PRIVATE_ALLOWFILE" ] && cat "$PRIVATE_ALLOWFILE" 2>/dev/null && echo
   return 0
 }
+# パス付きの行（host/path/）は、host の完全一致かつパスの前方一致だけを許可する（サブドメインは見ない）。
+# 同じホストに任意 URL を中継する入口がある場合に、安全な道だけを通すため。
+# ".." や %2e を含むパスは正規化で別の道へ抜けうるので、パス付きの行には一致させない。
+URLPATH=$(printf '%s' "$URL" | sed -nE 's#^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#]+(/[^?#]*)?.*#\1#p' | tr '[:upper:]' '[:lower:]')
+path_safe=1
+case "$URLPATH" in *..*|*%2e*) path_safe=0;; esac
 matched=0
 if [ -n "$HOST" ]; then
   while IFS= read -r dom; do
     dom=$(printf '%s' "$dom" | sed 's/#.*//' | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
     [ -z "$dom" ] && continue
+    case "$dom" in
+      */*)
+        [ "$path_safe" -eq 1 ] || continue
+        case "${HOST}${URLPATH}" in "$dom"*) matched=1; break;; esac
+        continue;;
+    esac
     if [ "$HOST" = "$dom" ]; then matched=1; break; fi
     case "$HOST" in *."$dom") matched=1; break;; esac
   done < <(allow_stream)

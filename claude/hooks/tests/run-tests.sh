@@ -1531,6 +1531,12 @@ assert_out '"allow"' webfetch-guard.sh "数字は短い区画だけで長い塊�
 WF_LONG_PATH=$(printf 'abcdefghij1234567890abcdef/%.0s' $(seq 3000))
 assert_out '"ask"' webfetch-guard.sh "数字入りの塊が大量に並ぶ長い URL でも ask（SIGPIPE で判定を落とさない）" "$(fetch_json "https://unknown-blog.example/${WF_LONG_PATH}")"
 assert_out '"allow"' webfetch-guard.sh "prtimes の企業 RSS（クエリ付き）は許可ドメインで allow" "$(fetch_json "https://prtimes.jp/companyrdf.php?company_id=13971")"
+assert_out '"allow"' webfetch-guard.sh "はてなブックマークの検索（クエリ付き）は許可ドメインで allow" "$(fetch_json "https://b.hatena.ne.jp/q/golang?target=entry")"
+assert_out '"ask"' webfetch-guard.sh "はてなは b. だけを許可し、親ドメイン hatena.ne.jp のクエリ付きは ask" "$(fetch_json "https://hatena.ne.jp/?q=1")"
+assert_out '"ask"' webfetch-guard.sh "はてなの /entry/ は任意 URL の入口なので ask" "$(fetch_json "https://b.hatena.ne.jp/entry/s/attacker.example/?d=1")"
+assert_out '"ask"' webfetch-guard.sh "パス付きの許可行は .. で別の道へ抜ける URL に一致させない" "$(fetch_json "https://b.hatena.ne.jp/search/../entry/s/x.example/?d=1")"
+assert_out '"ask"' webfetch-guard.sh "パス付きの許可行はサブドメインに広げない" "$(fetch_json "https://evil.b.hatena.ne.jp/search/text?q=1")"
+assert_out '"allow"' webfetch-guard.sh "はてなのテキスト検索（クエリ付き）は allow" "$(fetch_json "https://b.hatena.ne.jp/search/text?q=go&sort=recent")"
 assert 0 webfetch-guard.sh "壊れた入力は fail-open" "not json"
 
 # --- inject-judgment-axes.sh（判断軸を毎回の依頼に差し込む）---
