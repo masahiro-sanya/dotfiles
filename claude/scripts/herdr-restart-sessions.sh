@@ -28,6 +28,9 @@
 # - 同じリポのセッションは引き継ぎを書くところまで 1 つずつ、別のリポは並べて流す。同じ memory の
 #   MEMORY.md を同時に書き換えさせないため
 # - 自分自身のペイン（HERDR_PANE_ID）は対象にしない
+# - 同じ名前のペインがほかにもあるときは開き直さず「要確認」で止める。前の名前をそのまま -n に渡すので
+#   重複を引き継ぎ、引き継ぎファイル（handoff-<名前>.md）も 2 つのセッションで取り合うため
+#   （--close のペインは名前を使い続けないので止めない）
 # - macOS 標準 bash 3.2 互換で書く
 
 set -u
@@ -320,6 +323,9 @@ restart_pane() {
 
 # 対象を確かめ、"<memory>\t<pane>\t<name>\t<reopen|close>\t<ワークスペース>\t<完了番号>" の行にする
 : > "${WORK_DIR}/targets"
+# 名前の重複を見るため、全ペインの名前を先に 1 回だけ読む。読めなければ重複は見ずに進める
+# （各ペインの状態は pane get で別に確かめるので、ここで止めると herdr の一時的な不調で全部止まる）
+_all_titles="$(herdr agent list 2>/dev/null | jq -r '.result.agents[]? | .terminal_title_stripped // empty' 2>/dev/null)"
 _next_mode=reopen
 for pane in "$@"; do
     if [ "${pane}" = "--close" ]; then
@@ -357,6 +363,11 @@ EOF
     # 名前はそのまま claude -n に渡してシェルで解釈されるので、リポ名-番号の形だけ通す
     if ! [[ "${name}" =~ ${NAME_RE} ]]; then
         result "${pane}" "${name:--}" "対象外: セッション名がリポ名-番号の形ではない"
+        continue
+    fi
+    if [ "${mode}" = "reopen" ] \
+        && [ "$(printf '%s\n' "${_all_titles}" | grep -cxF -- "${name}")" -gt 1 ]; then
+        result "${pane}" "${name}" "要確認: 同じ名前のペインがほかにもある（開き直すと重複を引き継ぐ。片方を /rename してから流し直す）"
         continue
     fi
     if ! mem="$(memory_dir "${cwd}")"; then

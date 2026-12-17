@@ -204,9 +204,11 @@ _claude_start_model() {
 # 名前はタブ名（herdr の agents 欄）と、他セッションから見える呼び出し名（ListAgents）の両方に出る。
 # 付けないと呼び出し名は `myrepo-fa` のような自動名になり、画面のどこにも出ないので見分けられない。
 # 名前の指定・再開・非対話（-p）・サブコマンドのときは何も出さない。
-# 連番は実行中の claude プロセスが使っている `-n <リポ名>-N` を避けた最小の番号。
+# 連番は ~/.claude/scripts/claude-session-name.sh が決める（herdr-open-session.sh と同じ規則）。
+# 生きているセッションの名前（--resume・/rename 後も含む）と、引き継ぎ・回した依頼が残る番号を避ける。
 _claude_auto_name() {
-  local arg prefix n procs
+  local arg prefix name
+  local picker="${HOME}/.claude/scripts/claude-session-name.sh"
   _claude_is_subcommand "$1" && return 0
   for arg in "$@"; do
     case "$arg" in
@@ -215,14 +217,13 @@ _claude_auto_name() {
   done
   prefix="$(git rev-parse --show-toplevel 2>/dev/null)"
   prefix="${${prefix:-$PWD}:t}"
-  # 先に一覧を取ってから照合する（パイプで grep すると grep 自身の引数が一覧に載って一致し続ける）
-  procs="$(ps -axo command=)"
-  procs="${procs//$'\n'/ }"
-  n=1
-  while [[ " ${procs} " == *" -n ${(b)prefix}-${n} "* ]]; do
-    (( n++ ))
-  done
-  print -rl -- -n "${prefix}-${n}"
+  # 名前を決められないときは付けずに開く（重なる名前を推測で付けない）
+  if [[ ! -x "${picker}" ]]; then
+    echo "claude: ${picker} が無いので名前を付けずに開きます（dotfiles の setup.sh を流してください）" >&2
+    return 0
+  fi
+  name="$("${picker}" --prefix "${prefix}" "$PWD")" || return 0
+  print -rl -- -n "${name}"
 }
 
 # chandoff: いま居る Claude Code セッションを Markdown に書き出して次セッションへ引き継ぐ。

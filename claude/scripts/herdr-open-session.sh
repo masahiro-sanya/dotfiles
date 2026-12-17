@@ -6,8 +6,7 @@
 #
 # 次を順に行う。
 #   1. リポ名（worktree なら主チェックアウトの名前）から、使われていないセッション名 <リポ名>-<N> を決める
-#      開いているペインの名前と、引き継ぎファイル（handoff-<リポ名>-<N>.md）が残っている番号は使わない
-#      （閉じたセッションの引き継ぎを、新しいセッションが上書きしないため）
+#      決め方は claude-session-name.sh（生きているセッション・herdr の名前・引き継ぎファイル・回した依頼が残る番号を避ける）
 #   2. 依頼を ~/.claude/session-requests/<セッション名>.md へ写す
 #   3. ラベルがリポ名の workspace があれば、そのペインを分けて新しいペインを作る。無ければ workspace から作る
 #   4. 作ったペインで claude を開き、依頼のファイルを読ませる。起動したところまで確かめて返る（依頼の終わりは待たない）
@@ -47,26 +46,13 @@ _top="$(git -C "${_dir}" rev-parse --show-toplevel 2>/dev/null)" || die "git リ
 _common="$(git -C "${_top}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "git の共通ディレクトリを取れない: ${_top}"
 _main="$(dirname "${_common}")"
 _repo="$(basename "${_main}")"
-_mem="${HOME}/.claude/projects/$(printf '%s' "${_main}" | sed 's/[^A-Za-z0-9]/-/g')/memory"
 printf '%s' "${_top}" | grep -qE "${PATH_RE}" || die "ディレクトリのパスに使えない文字がある: ${_top}"
 
-# 1. 使われていないセッション名を決める
-#    herdr を読めないまま進むと開いている名前と重なるので、読めなければ止める
-_agents="$(herdr agent list 2>/dev/null)" || die "herdr agent list を読めない"
-printf '%s' "${_agents}" | jq -e '.result.agents | type == "array"' >/dev/null 2>&1 || die "herdr agent list の形が違う"
-# 名前は herdr-restart-sessions.sh と同じく、状態の印を落とした terminal_title_stripped で見る
-_titles="$(printf '%s' "${_agents}" | jq -r '.result.agents[] | .terminal_title_stripped // empty')"
-_n=1
-while :; do
-    _name="${_repo}-${_n}"
-    if ! printf '%s\n' "${_titles}" | grep -qxF -- "${_name}" \
-        && [ ! -e "${_mem}/handoff-${_name}.md" ] \
-        && [ ! -e "${REQ_DIR}/${_name}.md" ]; then
-        break
-    fi
-    _n=$((_n + 1))
-    [ "${_n}" -gt 99 ] && die "空いているセッション名が見つからない: ${_repo}-1〜99"
-done
+# 1. 使われていないセッション名を決める（番号の選び方は claude-session-name.sh にまとめ、.zshrc と同じにする）
+#    herdr を読めないまま進むと /rename した名前と重なるので、--strict で読めなければ止める
+#    ~/.claude/scripts へは 1 本ずつ symlink するので、setup.sh 前でも動くようリンク先の置き場から引く
+_self="$0"; [ -L "${_self}" ] && _self="$(readlink "${_self}")"
+_name="$("$(dirname "${_self}")/claude-session-name.sh" --strict "${_top}")" || die "空いているセッション名を決められない"
 printf '%s' "${_name}" | grep -qE "${NAME_RE}" || die "セッション名に使えない文字がある: ${_name}"
 
 # 2. 依頼を写す
