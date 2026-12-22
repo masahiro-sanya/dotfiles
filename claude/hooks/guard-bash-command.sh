@@ -214,20 +214,87 @@ fi
 # main/master への直接 commit をブロック（「feature branchで作業、mainには直接コミットしない」）
 # 例外: リポ root に .claude-allow-main マーカーがあるリポ（main 直運用のメモ系リポ等）は許可。
 # detached HEAD（branch --show-current が空）はリベース等の正当な操作なので許可。
-if printf '%s\n' "${cmd_stripped}" | /usr/bin/grep -qE "${cmd_pos}git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+commit([[:space:]]|$)"; then
-    commit_dir="$(printf '%s\n' "${cmd_stripped}" | /usr/bin/sed -nE 's/.*git[[:space:]]+-C[[:space:]]+([^[:space:]]+)[[:space:]]+commit.*/\1/p' | head -1)"
-    [ -z "${commit_dir}" ] && commit_dir="${PWD}"
-    case "${commit_dir}" in "~"*) commit_dir="${HOME}${commit_dir#\~}" ;; esac
+#
+# 判定するのは「その commit が実際に走るディレクトリ」のブランチ。PWD だけで見ると、
+# main のチェックアウトから `cd <worktree> && git commit` を誤って止め、
+# 逆に feature 側から `cd <main のリポ> && git commit` を通してしまう。
+#   - cd は出てきた順に追い、( ) の中・`|` の左・`&` で裏に回した cd は、抜けたら元へ戻す
+#   - 読めない cd（変数・cd -・存在しない先）は PWD に戻して判定する
+#   - 読めない git -C は判定しない（別リポを指すのが普通で、PWD で止めると誤爆する）
+# 検知漏れ許容: 変数の中身・pushd・heredoc 本文の中の cd までは区別しない。
+commit_dirs=""
+case "${cmd}" in
+*commit*)
+    commit_dirs="$(printf '%s' "${cmd}" | GUARD_CWD="${PWD}" /usr/bin/perl -0777 -ne '
+        my $base = $ENV{GUARD_CWD};
+        my @q;
+        # 引用符の中身は番号付きの印に置き換え、cd / -C の引数に使われたときだけ戻す
+        s/"([^"]*)"|\x27([^\x27]*)\x27/push @q, defined $1 ? $1 : $2; "\x01$#q\x02"/gse;
+        s/\|\|/;/g;
+        s/\\\n/ /g;
+        my $resolve = sub {
+            my ($path, $cwd) = @_;
+            $path =~ s/^~(?=\/|\z)/$ENV{HOME}/;
+            $path =~ s/\x01(\d+)\x02/$q[$1]/g;
+            $path =~ s/^\$(?:HOME\b|\{HOME\})/$ENV{HOME}/;
+            return undef if $path eq "" || $path eq "-" || $path =~ /[\$`\\\n]/;
+            $path = "$cwd/$path" unless $path =~ /^\//;
+            return -d $path ? $path : undef;
+        };
+        my $cwd = $base;
+        # $list は「;」か改行からの、$part は「&&」「|」からの開始時点の場所。
+        # 「&」と「|」の左側は別プロセスで走るので、そこでの cd は後ろに効かせない
+        my ($list, $part) = ($base, $base);
+        my @stack;
+        my $arg = qr/[^\s|;&()<>]+/;
+        while (/(\()|(\))|(?:^|(?<=[|;&(`]))\s*(?:command\s+)?(?:sudo\s+)?(?:(cd)(?=[\s;&|()<>]|\z)([^\n;&|()]*)|git(?:\s+-C\s+($arg))?\s+(commit)(?=[\s;&|)]|\z))|([;\n]|&&|(?<!>)\||(?<![<>|])&(?!>))/gm) {
+            if (defined $1) { push @stack, [$cwd, $list, $part]; $list = $part = $cwd; }
+            elsif (defined $2) { ($cwd, $list, $part) = @{pop @stack} if @stack; }
+            elsif (defined $7) {
+                if ($7 eq "&") { $cwd = $part = $list; }
+                elsif ($7 eq "|") { $cwd = $part; }
+                elsif ($7 eq "&&") { $part = $cwd; }
+                else { $list = $part = $cwd; }
+            }
+            elsif (defined $3) {
+                # 引数の無い cd だけを HOME とみなす。`cd $(...)` は "$" が残り、読めない cd になる
+                my $rest = $4;
+                $rest =~ s/(?:(?<=\s)\d+)?[<>].*//s;
+                $rest =~ s/(?<=\s)#.*//s;
+                $rest =~ s/^\s+(?:-[LPe]+(?:\s+|\z))*(?:--(?:\s+|\z))?//;
+                my ($word) = $rest =~ /(\S+)/;
+                my $to = defined $word ? $resolve->($word, $cwd) : $ENV{HOME};
+                $cwd = defined $to ? $to : $base;
+            }
+            else {
+                my $dir = defined $5 ? $resolve->($5, $cwd) : $cwd;
+                print "$dir\n" if defined $dir;
+            }
+        }
+    ' 2>/dev/null)"
+    commit_dirs_status=$?
+    if [ "${commit_dirs_status}" -ne 0 ]; then
+        log_fail "commit dir scan failed (exit ${commit_dirs_status}); fallback to PWD"
+        if printf '%s\n' "${cmd_stripped}" | /usr/bin/grep -qE "${cmd_pos}git[[:space:]]+commit([[:space:]]|$)"; then
+            commit_dirs="${PWD}"
+        fi
+    fi
+    ;;
+esac
+while IFS= read -r commit_dir; do
+    [ -z "${commit_dir}" ] && continue
     branch="$(git -C "${commit_dir}" branch --show-current 2>/dev/null || true)"
     if [ "${branch}" = "main" ] || [ "${branch}" = "master" ]; then
         repo_root="$(git -C "${commit_dir}" rev-parse --show-toplevel 2>/dev/null || true)"
         if [ -n "${repo_root}" ] && [ ! -f "${repo_root}/.claude-allow-main" ]; then
             log_block "main-commit-blocked" "branch=${branch} ${cmd_stripped}"
-            echo "main には直接コミットしない（CLAUDE.md）。feature branch を切ってから commit してください（例: git checkout -b feat/xxx）。このリポで main 直コミットを許可する場合はユーザー承認の上 repo root に .claude-allow-main を置く。" >&2
+            echo "main には直接コミットしない（CLAUDE.md）。feature branch を切ってから commit してください（例: git checkout -b feat/xxx）。判定した場所: ${commit_dir}。このリポで main 直コミットを許可する場合はユーザー承認の上 repo root に .claude-allow-main を置く。" >&2
             exit 2
         fi
     fi
-fi
+done <<COMMIT_DIRS
+${commit_dirs}
+COMMIT_DIRS
 
 # gh pr edit / gh pr create / gh issue edit の --body-file（-F）に、
 # 存在しない・空白だけ（0 バイトを含む）のファイルを渡すのをブロック。

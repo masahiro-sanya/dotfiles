@@ -38,6 +38,8 @@ export GUARD_HITS_LOG="${TMP_ROOT}/guard-hits.log"
 # fail-open の痕跡ログも本物（~/.claude/hooks-error.log）でなくテスト用に向ける
 # （テスト実行で本物のログを汚さない・fail-open 診断の記録内容を検証できるようにする）
 export HOOKS_ERROR_LOG="${TMP_ROOT}/hooks-error.log"
+# WezTerm の表示 hook のエラーログも同じ理由でテスト用に向ける
+export WEZTERM_STATUS_ERROR_LOG="${TMP_ROOT}/wezterm-status-error.log"
 
 PASS=0
 FAIL=0
@@ -222,6 +224,26 @@ assert 0 guard-bash-command.sh ".claude-allow-main があれば main commit 許�
 assert 0 guard-bash-command.sh "feature branch の commit は許可" "$(bash_json "git commit -m x")" "${REPO_FEATURE}"
 assert 0 guard-bash-command.sh "メッセージ内の 'git commit' では誤爆しない" "$(bash_json "echo 'run: git commit' > note.txt")" "${REPO_MAIN}"
 assert 0 guard-bash-command.sh "リポ外の git commit は許可（branch 取得不能）" "$(bash_json "git commit -m x")" "${TMP_ROOT}"
+# commit が実際に走るディレクトリで判定する（cd・( )・引用符付きのパスを追う）
+assert 0 guard-bash-command.sh "main から cd feature && commit は許可" "$(bash_json "cd ${REPO_FEATURE} && git commit -m x")" "${REPO_MAIN}"
+assert 0 guard-bash-command.sh "引用符付きの cd でも feature 側で判定する" "$(bash_json "cd \"${REPO_FEATURE}\" && git add -A && git commit -m 'x (y)'")" "${REPO_MAIN}"
+assert 0 guard-bash-command.sh "heredoc 付きの commit も cd 先で判定する" "$(bash_json "$(printf 'cd %s\ngit commit -q -F - <<EOF\nfeat: x\nEOF' "${REPO_FEATURE}")")" "${REPO_MAIN}"
+assert 2 guard-bash-command.sh "feature から cd main && commit はブロック" "$(bash_json "cd ${REPO_MAIN} && git commit -m x")" "${REPO_FEATURE}"
+assert 2 guard-bash-command.sh "( ) の中の cd は外の commit に効かせない" "$(bash_json "(cd ${REPO_FEATURE} && ls); git commit -m x")" "${REPO_MAIN}"
+assert 2 guard-bash-command.sh "( ) の中で main に入る commit はブロック" "$(bash_json "(cd ${REPO_MAIN} && git commit -m x)")" "${REPO_FEATURE}"
+assert 2 guard-bash-command.sh "2 つ目の commit だけが main でもブロック" "$(bash_json "cd ${REPO_FEATURE} && git commit -m x; cd ${REPO_MAIN} && git commit -m y")" "${REPO_FEATURE}"
+assert 2 guard-bash-command.sh "引用符付きの git -C main commit はブロック" "$(bash_json "git -C \"${REPO_MAIN}\" commit -m x")" "${REPO_FEATURE}"
+assert 2 guard-bash-command.sh "cd 先からの相対 git -C も追う" "$(bash_json "cd ${REPO_MAIN}/.. && git -C $(basename "${REPO_MAIN}") commit -m x")" "${REPO_FEATURE}"
+assert 2 guard-bash-command.sh "読めない cd は PWD（main）で判定する" "$(bash_json 'cd "$WT" && git commit -m x')" "${REPO_MAIN}"
+assert 2 guard-bash-command.sh "存在しない先への cd は PWD（main）で判定する" "$(bash_json "cd /no/such/dir && git commit -m x")" "${REPO_MAIN}"
+assert 2 guard-bash-command.sh "引用符なしの cd \$(...) は PWD（main）で判定する" "$(bash_json 'cd $(git rev-parse --show-toplevel) && git commit -m x')" "${REPO_MAIN}"
+assert 2 guard-bash-command.sh "空白なしのリダイレクト付き cd も追う" "$(bash_json "cd ${REPO_MAIN}>/dev/null && git commit -m x")" "${REPO_FEATURE}"
+assert 2 guard-bash-command.sh "cd -P の先も追う" "$(bash_json "cd -P ${REPO_MAIN} && git commit -m x")" "${REPO_FEATURE}"
+assert 2 guard-bash-command.sh "& で裏に回した cd は後ろの commit に効かせない" "$(bash_json "cd ${REPO_FEATURE} && sleep 1 & git commit -m x")" "${REPO_MAIN}"
+assert 2 guard-bash-command.sh "| の左の cd は後ろの commit に効かせない" "$(bash_json "cd ${REPO_FEATURE} | cat; git commit -m x")" "${REPO_MAIN}"
+assert 0 guard-bash-command.sh "cd のあとの 2>&1 や | は cd 先を変えない" "$(bash_json "cd ${REPO_FEATURE} 2>&1 && git status 2>&1 | head -3 && git commit -m x")" "${REPO_MAIN}"
+assert 0 guard-bash-command.sh "引数なしの cd は HOME で判定する" "$(bash_json "cd && git commit -m x")" "${REPO_MAIN}"
+assert 0 guard-bash-command.sh "読めない git -C は判定しない" "$(bash_json 'git -C "$WT" commit -m x')" "${REPO_MAIN}"
 assert 0 guard-bash-command.sh "壊れた JSON は fail-open" "{broken json"
 
 # 監査ログ改変防止（guard-hits / hooks-error / logs/traces）
