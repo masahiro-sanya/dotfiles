@@ -28,6 +28,23 @@ macOS 環境設定リポ。`setup.sh` が各設定を `$HOME` 配下へ symlink 
 - fail-open 設計: 入力異常では exit 0 で許可に倒す。ただし `~/.claude/hooks-error.log` に痕跡を残す
 - hook に手で JSON を流して動作確認するときは `GUARD_HITS_LOG=$(mktemp)`（必要に応じ `HOOKS_ERROR_LOG` も）を付け、本物のテレメトリを汚さない（run-tests.sh は退避済みだが、単発の手動実行は素通しで実ログに混ざる。2026-07-31 に実例あり）
 
+## ライブで直した設定を main に入れる
+
+symlink 経由で直した設定（herdr・WezTerm・zsh・Claude Code など）は、ライブに効いた時点で終わりにせず、その作業の締めに main まで入れる。
+Claude Code が自分で書く実行時フィールドは対象外（clean filter が落とす）。
+
+- 流れは、main から切った feature branch → /review-push → PR → CI → マージ
+- 主チェックアウトが別ブランチにいるか、他の未コミット変更があるときは、自分の差分だけをハンク単位で patch にし、main から切った worktree で `git apply` して入れる。同じファイルの他の変更を混ぜない
+- マージ後、主チェックアウトに残る同じハンクは戻さない（ライブがそれで動いている）
+- `git checkout main -- <file>` でファイルごと上書きしない（他セッションの未コミット変更が消える）
+
+## claude/CLAUDE.md（グローバルの規則）
+
+- 全リポ・全セッションの文脈に毎回入る。**200 行未満・25KB 未満を保つ**（公式の目安は 1 ファイル 200 行未満。行を長くして収めない）
+- 足す前に、毎回要る規則かを確かめる。場面が決まっている細目は `claude/skills/` のスキルへ、機械的に判定できる禁止は hook へ、由来と実例は `claude/rule-origins.md` へ置く
+- `claude/rules/*.md` と `@import` は毎回読み込まれるので、そこへ移しても文脈は減らない
+- 承認・禁止・データが消える操作の規則は、細目をスキルに移しても 1 行は本体に残す（スキルが読まれなくても守れるように）
+
 ## git worktree
 
 - worktree を使うのはマージ・cherry-pick 等の git 操作に限る。`$HOME` 配下の symlink は主チェックアウトの絶対パスを指すため、**worktree 側でファイルを編集してもライブ環境には反映されない**

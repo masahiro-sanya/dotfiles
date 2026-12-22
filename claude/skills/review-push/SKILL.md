@@ -48,6 +48,12 @@ git rev-parse HEAD >| "$(git rev-parse --absolute-git-dir)/claude-reviewed-sha"
 git push
 ```
 
+## CI の AI レビューに回すとき
+
+- ローカルで緑にしてから回す
+- 複数の PR で同時に走らせない（`CLAUDE_TOKEN` が 429 で落ちる）。**1 本ずつ投げて、結果を見てから次へ行く**
+- ローカルで「レビュー済み」と言うときは、記憶で差分を眺めるのでなく、`docs/rules/*.md` 等の規約を開き直して実際にやり直す
+
 ## リポでゲートを有効化するには
 
 リポジトリの root に空ファイルを置くだけ（グローバル gitignore 済みなのでコミットには入らない）:
