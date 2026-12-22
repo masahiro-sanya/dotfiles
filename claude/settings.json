@@ -336,6 +336,7 @@
     }
   },
   "alwaysThinkingEnabled": true,
+  "enableArtifact": false,
   "theme": "dark",
   "preferredNotifChannel": "notifications_disabled",
   "isolatePeerMachines": true,
