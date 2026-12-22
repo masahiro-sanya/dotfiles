@@ -1,0 +1,7 @@
+#!/bin/bash
+# dotfiles post-merge: git pull / git merge のあと、effort の既定を ~/.claude/settings.json に足し直す
+# pull で claude/settings.json が書き換わると、コミットに含めない modelSettings が消えて effort が medium に戻るため。
+# 値が残っているときは何も書かない。失敗しても merge は成立している（git は post-merge の結果を見ない）
+# 配線: setup.sh が `git config core.hooksPath .githooks` を設定する
+
+exec bash "$(git rev-parse --show-toplevel)/claude/scripts/claude-effort-default.sh"

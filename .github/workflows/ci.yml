@@ -50,7 +50,7 @@ jobs:
 
       - name: Bash syntax check
         run: |
-          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh terminal/herdr/*.sh terminal/herdr/tests/*.sh setup.sh .githooks/pre-commit; do
+          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh terminal/herdr/*.sh terminal/herdr/tests/*.sh setup.sh .githooks/pre-commit .githooks/post-merge; do
             if [ -f "$f" ]; then
               bash -n "$f"
               echo "syntax OK: $f"
@@ -58,7 +58,7 @@ jobs:
           done
 
       - name: shellcheck
-        run: shellcheck -S warning setup.sh claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh terminal/herdr/*.sh terminal/herdr/tests/*.sh .githooks/pre-commit
+        run: shellcheck -S warning setup.sh claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh terminal/herdr/*.sh terminal/herdr/tests/*.sh .githooks/pre-commit .githooks/post-merge
 
       - name: Hooks regression tests
         run: bash claude/hooks/tests/run-tests.sh
@@ -71,6 +71,9 @@ jobs:
 
       - name: claude-session-name tests
         run: bash claude/scripts/tests/claude-session-name.test.sh
+
+      - name: claude-effort-default tests
+        run: bash claude/scripts/tests/claude-effort-default.test.sh
 
       - name: equalize-panes tests
         run: bash terminal/herdr/tests/equalize-panes.test.sh
@@ -96,7 +99,7 @@ jobs:
 
       - name: Bash syntax check
         run: |
-          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh terminal/herdr/*.sh terminal/herdr/tests/*.sh setup.sh .githooks/pre-commit; do
+          for f in claude/hooks/*.sh claude/hooks/tests/*.sh claude/scripts/*.sh claude/scripts/tests/*.sh claude/statusline.sh git/*.sh git/tests/*.sh terminal/herdr/*.sh terminal/herdr/tests/*.sh setup.sh .githooks/pre-commit .githooks/post-merge; do
             if [ -f "$f" ]; then
               /bin/bash -n "$f"
               echo "syntax OK: $f"
@@ -114,6 +117,9 @@ jobs:
 
       - name: claude-session-name tests
         run: /bin/bash claude/scripts/tests/claude-session-name.test.sh
+
+      - name: claude-effort-default tests
+        run: /bin/bash claude/scripts/tests/claude-effort-default.test.sh
 
       - name: equalize-panes tests
         run: /bin/bash terminal/herdr/tests/equalize-panes.test.sh
