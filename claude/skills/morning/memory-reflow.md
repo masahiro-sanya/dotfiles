@@ -13,7 +13,7 @@ memory に溜まった知見を「読むだけの記録」から「毎回効く�
      - **昇格候補**: 複数プロジェクトに繰り返し出てくる失敗知見・feedback → グローバル CLAUDE.md（`~/src/dotfiles/claude/CLAUDE.md`）への追記、または PreToolUse hook / スキルへの機械化
      - **負債候補**: 古くなった・実態と矛盾する memory → 更新 or 削除
    - 返すのは「対象 memory / 内容 / 昇格先 / 理由」の候補一覧（生の全文でなく要約）
-2. investigator が返した候補一覧を main がユーザーに見せ、**承認されたものだけ** 適用する。dotfiles 側の変更（CLAUDE.md / hooks）は feature branch を切って PR にする
+2. investigator が返した候補一覧を main がユーザーに見せ、**承認されたものだけ** 適用する。dotfiles 側の変更（CLAUDE.md / hooks）は、今のセッションが dotfiles でなければ dotfiles のセッションに回す（other-sessions スキルの「作業を回す」）。そこで feature branch を切って PR にする
 3. 候補ゼロなら「還流対象なし」でよい。無理に何か作らない
 
 ## 注意

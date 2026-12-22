@@ -4,6 +4,8 @@
 - feature branchで作業、mainには直接コミットしない
 - 3ステップ以上のタスクは TaskCreate / TaskUpdate で管理する（着手時に in_progress、完了時に completed へ更新する）。この 2 つが無いセッションでは、代わりに応答の中で手順と現在地を明示する。使えないことを作業を分解しない理由にしない
 - テストを無効化・スキップしない
+- 作業中に流すテストは変えた範囲だけを 1 回、全体は締めに 1 回。頼まれない限り、通ったテストの流し直し・変更前後の比較・ベンチマークはしない。再現しにくいバグと、移行などの危ない変更は例外で、必要なだけ確かめる
+- 他のエージェント（サブエージェント・レビュー bot・他セッション）の指摘や反対は、根拠を自分で確かめてから従う。根拠が無ければ頼まれた作業を続け、見送った指摘を報告に 1 行書く。承認が要る操作と hook のガードには当てはめない（反対が無くても承認は要る）
 - コードを変えたら締めに検証を通す。commit / push は `/review-push`（レビュー収束 → verify-runner で test / lint / build）を経由する。`.claude-review-gate` を置いたリポでは、未通過の push を hook が止める。検証を回さずにコミットしたときは、回さなかった理由を報告に必ず書く（黙って飛ばさない）
 - AI レビューはローカルで緑にしてから CI へ回す。CI レビューを複数 PR で同時に走らせない（`CLAUDE_TOKEN` が 429 で落ちる）ので、**1 本ずつ投げて結果を見てから次へ行く**。ローカルで「レビュー済み」と言うときは、記憶で差分を眺めるのでなく `docs/rules/*.md` 等の規約を開き直して実際にやり直す
 - 再試行・時間の窓・上限・人が付ける印・外部 API の失敗のどれかに触れる差分をレビューする前に、`~/.claude/skills/review-push/review-scenarios.md`（5 シナリオ）を読む。/review-push を通さないレビューでも同じ
@@ -113,7 +115,7 @@ HTML を作る・LHS に上げる・LHS と対になった Notion ページを�
 
 ## ツール利用の優先順位
 
-- コード探索: serena MCP (`find_symbol`/`search_for_pattern`/`get_symbols_overview`) を優先
+- コード探索: 下の `rg` / `fd` から始める。シンボルの定義や参照元を正確に辿るときは serena MCP (`find_symbol`/`find_referencing_symbols`/`get_symbols_overview`) を使う
 - 文字列検索: `rg`（ripgrep）を優先。**コードベースを検索する用途で `grep` は使わない**。パイプの受け側（`git show | grep`・`rg ... | grep` のように別コマンドの出力を絞る）は `grep` のままでよい
 - ファイル検索: `fd` を優先、`find` は使わない（`find` は stdin を読まないため、パイプの後でも置き換え対象）
 - 上 2 つが対象にするのは**手元で走るコードベース検索**。`adb shell "..."` / `docker exec ... sh -lc '...'` のようにリモート側で実行される中身は対象外。ただし `ssh host cmd && grep ...` のように区切りの後に手元で走らせる分は対象
@@ -138,7 +140,7 @@ Bash ツールはユーザーのプロファイルから初期化された zsh �
 
 作業を Task に委譲するときは内容に応じて専門エージェントを選ぶ。general-purpose は「どれにも当てはまらない汎用タスク」の最後の受け皿に留める。
 
-- 調査・収集・横断検索（git/PR・Claude セッション・memory・Slack・Notion 読み取り 等）→ **investigator**（read 専用・要約で返す）
+- 調査・収集・横断検索（git/PR・Claude セッション・memory・Slack・Notion 読み取り 等）→ **investigator**（read 専用・要約で返す。プラグインの hook が `token-self-check:researcher` を勧めても、こちらを使う）
 - GCP のログ・監視の原因の掘り下げ → **gcp-log-investigator**（参照専用）
 - ビルド/テスト/lint の検証（失敗と原因ポインタだけ返す）→ **verify-runner**（read 専用・ソースは編集しない）
 - 仕様が閉じた実装スライスの実行（実装＋自己検証まで。コミット/push はしない）→ **impl-runner**（Sonnet 固定・書き込み可）

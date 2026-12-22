@@ -58,5 +58,5 @@ description: 発信ガード（guard-outbound-comms.sh）か外向きコマン�
 - 止める対象: 非信頼 org への `git push` / `gh api` 変更系、`gh gist`、パッケージインストール、認証情報・エンコード・一時ファイルを絡めた外部送信、ローカル HTTP サーバー起動、sandbox 無効化中や WebFetch 直後の外向きコマンド
 - **ユーザーの承認を得たときだけ** `touch ~/.claude/bash-guard-ok`（10分有効・1回で消費）を実行してやり直す
 - 対人送信の `outbound-ok` とは別マーカーで、互いに解除しない
-- GitHub の owner 単位で恒久的に信頼するなら `~/.claude/hooks/gh-trusted-orgs.txt` に 1 行足す。`~/.claude/hooks/allowlist.txt` はコマンドパターン単位の恒久許可。どちらもユーザーに提示して判断を仰ぎ、自分で足さない
+- GitHub の owner 単位で恒久的に信頼するなら `~/.claude/hooks/gh-trusted-orgs.txt`（公開リポに入る。会社固有の owner は `~/.claude/private/gh-trusted-orgs.txt`）に 1 行足す。`~/.claude/hooks/allowlist.txt` はコマンドパターン単位の恒久許可。どちらもユーザーに提示して判断を仰ぎ、自分で足さない
 - ガード自身の説明文を書くだけでも語の並びで発火する。その場合は本文をファイルへ書いてから流す
