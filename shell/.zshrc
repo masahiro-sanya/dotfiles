@@ -205,7 +205,7 @@ _claude_start_model() {
 # 付けないと呼び出し名は `myrepo-fa` のような自動名になり、画面のどこにも出ないので見分けられない。
 # 名前の指定・再開・非対話（-p）・サブコマンドのときは何も出さない。
 # 連番は ~/.claude/scripts/claude-session-name.sh が決める（herdr-open-session.sh と同じ規則）。
-# 生きているセッションの名前（--resume・/rename 後も含む）と、引き継ぎ・回した依頼が残る番号を避ける。
+# 生きているセッションの名前（--resume・/rename 後も含む）と、回した依頼が残る番号を避け、空いている最小の番号を使う。
 _claude_auto_name() {
   local arg prefix name
   local picker="${HOME}/.claude/scripts/claude-session-name.sh"

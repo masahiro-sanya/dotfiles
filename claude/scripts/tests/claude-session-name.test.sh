@@ -116,20 +116,29 @@ check "myrepo-10 を myrepo-1 と取り違えない" myrepo-1 "${REPO}"
 
 reset
 : > "${MEM}/handoff-myrepo-1.md"
-check "引き継ぎファイルが残る番号を避ける" myrepo-2 "${REPO}"
+check "引き継ぎファイルが残るだけの番号は使い直す" myrepo-1 "${REPO}"
+
+# 閉じた -4 を開き直すと -6 になっていた形（-2 だけが動いていて、-1・-3・-4・-5 の引き継ぎが残る）
+reset
+for n in 1 3 4 5; do : > "${MEM}/handoff-myrepo-${n}.md"; done
+session "${LIVE_PID}" myrepo-2
+echo claude > "${FAKE_DIR}/comm-${LIVE_PID}"
+check "引き継ぎが並んでいても、動いていない最小の番号を使う" myrepo-1 "${REPO}"
+printf '%s\n' "claude -n myrepo-1" > "${FAKE_DIR}/ps.txt"
+check "動いている番号は飛ばして次の番号を使う" myrepo-3 "${REPO}"
 
 reset
 : > "${REQ}/myrepo-1.md"
 check "回した依頼のファイルが残る番号を避ける" myrepo-2 "${REPO}"
 
 reset
-: > "${MEM}/handoff-myrepo-1.md"
-check "worktree でも主チェックアウトの名前と memory を使う" myrepo-2 "${WT}"
-: > "${MEM}/handoff-myrepo-wt1-1.md"
-check "--prefix で名前を変えても、引き継ぎは主チェックアウトの memory で見る" myrepo-wt1-2 --prefix myrepo-wt1 "${WT}"
+: > "${REQ}/myrepo-1.md"
+check "worktree でも主チェックアウトの名前を使う" myrepo-2 "${WT}"
+: > "${REQ}/myrepo-wt1-1.md"
+check "--prefix を渡すと、その名前で空きを探す" myrepo-wt1-2 --prefix myrepo-wt1 "${WT}"
 
 reset
-: > "${MEM}/handoff-myrepo-1.md"
+: > "${REQ}/myrepo-1.md"
 touch "${FAKE_DIR}/herdr.fail"
 check "herdr を読めなくても残りの出どころで決める" myrepo-2 "${REPO}"
 
