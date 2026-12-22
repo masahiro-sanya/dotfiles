@@ -2,7 +2,7 @@
 """全プロジェクトのClaude Codeセッション進捗状況を表示する。
 
 直近N時間以内に更新された .jsonl セッションを横断で見て、
-プロジェクト別に最新セッションの「最後のやり取り」と「停止理由」を出す。
+プロジェクト別に、新しい順で最大 MAX_PER_PROJECT 本の「最後のやり取り」と「停止理由」を出す。
 
 Usage:
     session-status.py [HOURS]   # デフォルト 72
@@ -10,9 +10,13 @@ Usage:
 import json
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 HOURS = int(sys.argv[1]) if len(sys.argv) > 1 else 72
+# 同じリポで並行しているセッションを落とさないための上限（出力量とのバランス）
+MAX_PER_PROJECT = 3
+JST = timezone(timedelta(hours=9))
 
 root = Path.home() / ".claude" / "projects"
 cutoff = time.time() - HOURS * 3600
@@ -90,24 +94,34 @@ def summarize(p: Path):
 
 results = [r for r in (summarize(p) for p in sessions) if r and r["msgs"] > 0]
 
-# プロジェクト別に最新セッションだけ残す
-by_project: dict[str, dict] = {}
+
+def to_jst(ts):
+    """記録の時刻（UTC の ISO 形式）を JST の表示にする。読めなければ ? を返す。"""
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(JST).strftime("%Y-%m-%d %H:%M")
+    except (AttributeError, ValueError):
+        return "?"
+
+
+# プロジェクト別にまとめる。新しい順に見るので、プロジェクトの並びも最新のセッション順になる
+by_project: dict[str, list] = {}
 for r in sorted(results, key=lambda r: r["mtime"], reverse=True):
-    by_project.setdefault(r["cwd"], r)
+    by_project.setdefault(r["cwd"], []).append(r)
 
-ordered = sorted(by_project.values(), key=lambda r: r["mtime"], reverse=True)
+print(f"# 直近 {HOURS}h のセッション進捗 ({len(by_project)} プロジェクト / {len(results)} セッション)\n")
 
-print(f"# 直近 {HOURS}h のセッション進捗 ({len(ordered)} プロジェクト)\n")
-
-for r in ordered:
-    ts = r["last_ts"][:16].replace("T", " ") if r["last_ts"] else "?"
-    stop = r["stop_reason"] or "-"
-    print(f"## 📁 {r['cwd']}")
-    print(f"- 最終: {ts} UTC / msgs={r['msgs']} / stop={stop}")
-    if r["last_user"]:
-        u = r["last_user"].replace("\n", " ")
-        print(f"- 👤 {u}")
-    if r["last_assistant"]:
-        a = r["last_assistant"].replace("\n", " ")
-        print(f"- 🤖 {a}")
+for cwd, rows in by_project.items():
+    print(f"## 📁 {cwd}")
+    for r in rows[:MAX_PER_PROJECT]:
+        stop = r["stop_reason"] or "-"
+        print(f"- 最終: {to_jst(r['last_ts'])} JST / msgs={r['msgs']} / stop={stop}")
+        if r["last_user"]:
+            u = r["last_user"].replace("\n", " ")
+            print(f"  - 👤 {u}")
+        if r["last_assistant"]:
+            a = r["last_assistant"].replace("\n", " ")
+            print(f"  - 🤖 {a}")
+    rest = rows[MAX_PER_PROJECT:]
+    if rest:
+        print(f"- ほか {len(rest)} セッション（最終 {to_jst(rest[0]['last_ts'])} JST 以前）")
     print()
