@@ -60,7 +60,7 @@ Claude 5 世代の Claude Code 本体 system prompt には、応答の書き方�
 > "When you have enough information to act, act."
 > "If you are weighing a choice, give a recommendation, not an exhaustive survey"
 
-引用は 2026-10 時点・Opus 5.5 / Claude Code 2.1.296 の実測。応答の傾向が急に変わったと感じたら、rule を足す前に本体 prompt を読み直し、引用を更新する。
+引用は 2026-10 時点・Opus 5.5 / Claude Code 2.1.296 の実測で、Opus 5.6 / 2.1.354 のセッションでは見えない（2026-12 時点）。応答の傾向が急に変わったと感じたら、rule を足す前に本体 prompt を読み直し、引用を更新する。
 
 背景: 一度に読む量そのものが負荷になる。長いと読み切れないまま「進めて」になり、手戻りが後から来る。
 
