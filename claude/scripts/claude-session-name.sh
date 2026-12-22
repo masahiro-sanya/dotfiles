@@ -13,8 +13,11 @@
 #      （--resume で再開したセッションは、名前がプロセスの引数に出ずここにしか無い）
 #   2. herdr の agents 欄の名前（/rename した名前は 1 に反映されず、こちらに出る）
 #   3. 実行中プロセスの引数の `-n <名前>` / `--name <名前>`
-#   4. 引き継ぎファイル handoff-<名前>.md が残っている番号（閉じたセッションの引き継ぎを上書きしないため）
-#   5. 回した依頼のファイル ~/.claude/session-requests/<名前>.md が残っている番号
+#   4. 回した依頼のファイル ~/.claude/session-requests/<名前>.md が残っている番号
+#
+# 引き継ぎファイル handoff-<名前>.md が残っているだけの番号は避けない。避けると、閉じて開き直すたびに
+# 番号が進んで飛び飛びになり（-4 を開き直すと -6 になる）、前の引き継ぎも同じ名前で読めなくなるため。
+# 上書きは handoff スキルが防ぐ（読んでいない引き継ぎがあれば、先に読んで中身を含めてから書く）。
 #
 # 設計方針:
 # - 読めない出どころ（herdr が動いていない・jq が無い等）は飛ばし、残りで判定を続ける
@@ -56,14 +59,13 @@ done
 [ "$#" -eq 1 ] || usage
 _dir="$1"
 
-# 引き継ぎファイルの置き場は、主チェックアウトのパスから決まる（worktree でも同じ memory を使う）
+# 名前は主チェックアウトから決める（worktree で開いてもリポ名になる）
 _main=""
 _top="$(git -C "${_dir}" rev-parse --show-toplevel 2>/dev/null)" \
     && _common="$(git -C "${_top}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
     && _main="$(dirname "${_common}")"
 [ -n "${_main}" ] || _main="$(cd "${_dir}" 2>/dev/null && pwd -P)" || _main="${_dir}"
 [ -n "${_prefix}" ] || _prefix="$(basename "${_main}")"
-_mem="${HOME}/.claude/projects/$(printf '%s' "${_main}" | sed 's/[^A-Za-z0-9]/-/g')/memory"
 _req_dir="${HOME}/.claude/session-requests"
 
 # 使用中の名前を 1 行 1 つで出す
@@ -121,7 +123,6 @@ _n=1
 while [ "${_n}" -le "${MAX_N}" ]; do
     _name="${_prefix}-${_n}"
     if ! printf '%s\n' "${_used}" | grep -qxF -- "${_name}" \
-        && [ ! -e "${_mem}/handoff-${_name}.md" ] \
         && [ ! -e "${_req_dir}/${_name}.md" ]; then
         printf '%s\n' "${_name}"
         exit 0
