@@ -25,6 +25,9 @@ unset _v
 # export するので、ここでは必ず空から始める。自分宛て DM の ID も同じ理由で空にする。
 unset OUTBOUND_SLACK_MENTION_ALLOW_CHANNELS OUTBOUND_SLACK_MENTION_ALLOW_MENTIONS OUTBOUND_SLACK_SELF_DM
 
+# 確認の出し方（exit 2 か確認画面か）は、各テストが自前で指定する。既定は exit 2。
+unset CLAUDE_GUARD_DECISION
+
 HOOKS_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TMP_ROOT="$(mktemp -d)"
 trap 'command rm -rf "${TMP_ROOT}"' EXIT
@@ -704,6 +707,74 @@ if [ ! -f "${OUTBOUND_OK_MARKER}" ]; then
 else
     FAIL=$((FAIL + 1)); echo "  NG: 期限切れマーカーが残置された"
 fi
+
+# --- 確認画面モード（CLAUDE_GUARD_DECISION=ask）---
+# exit 0 で permissionDecision:"ask" を返す。承認マーカーが効くのは開き直しスクリプトの起動だけ
+export CLAUDE_GUARD_DECISION=ask
+command rm -f "${OUTBOUND_OK_MARKER}"
+assert_out '"permissionDecision":"ask"' guard-outbound-comms.sh "ask モード: GitHub コメントは確認画面に回す" "$(oc_bash "gh pr comment 1 --body x")"
+assert 0 guard-outbound-comms.sh "ask モード: 確認画面に回すときは exit 0" "$(oc_bash "gh pr comment 1 --body x")"
+assert_out '"permissionDecision":"ask"' guard-outbound-comms.sh "ask モード: Slack メンションも確認画面に回す" "$(oc_slack "${SLACK_SEND}" "C012345" "<!here> 告知")"
+check_logged "ask モード: 確認画面に回したことを記録する" "asked" guard-outbound-comms.sh "$(oc_bash "gh pr comment 1 --body x")"
+OC_ASK_OUT="$(printf '%s' "$(oc_bash "ls -la")" | bash "${HOOKS_DIR}/guard-outbound-comms.sh" 2>/dev/null)"
+if [ -z "${OC_ASK_OUT}" ]; then
+    PASS=$((PASS + 1)); echo "  ok: ask モード: 発信でないコマンドには何も返さない"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: ask モード: 発信でないコマンドに出力がある: ${OC_ASK_OUT}"
+fi
+# shellcheck disable=SC2088
+OC_RESTART_CMD='~/.claude/scripts/herdr-restart-sessions.sh wA:p1'
+touch "${OUTBOUND_OK_MARKER}"
+assert_out '"permissionDecision":"ask"' guard-outbound-comms.sh "ask モード: マーカーがあっても GitHub コメントは確認画面" "$(oc_bash "gh pr comment 1 --body x")"
+assert_out '"permissionDecision":"ask"' guard-outbound-comms.sh "ask モード: マーカーがあっても herdr の入力注入は確認画面" "$(oc_bash "herdr agent prompt wA:p1 'x'")"
+if [ -f "${OUTBOUND_OK_MARKER}" ]; then
+    PASS=$((PASS + 1)); echo "  ok: ask モード: 開き直し以外の送信はマーカーを消費しない"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: ask モード: 開き直し以外の送信がマーカーを消費した"
+fi
+OC_ASK_OUT="$(printf '%s' "$(oc_bash "${OC_RESTART_CMD}")" | bash "${HOOKS_DIR}/guard-outbound-comms.sh" 2>/dev/null)"
+OC_ASK_RC=$?
+if [ "${OC_ASK_RC}" -eq 0 ] && [ -z "${OC_ASK_OUT}" ] && [ ! -f "${OUTBOUND_OK_MARKER}" ]; then
+    PASS=$((PASS + 1)); echo "  ok: ask モード: 開き直しスクリプトはマーカー 1 つで確認なしに通る"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: ask モード: 開き直しスクリプトがマーカーで通らない (rc=${OC_ASK_RC} out=${OC_ASK_OUT})"
+fi
+assert_out '"permissionDecision":"ask"' guard-outbound-comms.sh "ask モード: マーカーの無い開き直しスクリプトは確認画面" "$(oc_bash "${OC_RESTART_CMD}")"
+# 開き直しにほかの発信を連結しても、マーカーでは通らない（連結した発信の分類で確認画面に回る）
+touch "${OUTBOUND_OK_MARKER}"
+assert_out 'メール送信' guard-outbound-comms.sh "ask モード: 開き直しの後ろに連結したメール送信は、マーカーがあっても確認画面" "$(oc_bash "${OC_RESTART_CMD}; gog gmail send --to a@example.com --body x")"
+assert_out 'メール送信' guard-outbound-comms.sh "ask モード: bash -c でくるんだ開き直しに連結したメール送信も確認画面" "$(oc_bash "bash -c '${OC_RESTART_CMD}'; gog gmail send --to a@example.com --body x")"
+if [ -f "${OUTBOUND_OK_MARKER}" ]; then
+    PASS=$((PASS + 1)); echo "  ok: ask モード: ほかの発信を連結した開き直しはマーカーを消費しない"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: ask モード: ほかの発信を連結した開き直しがマーカーを消費した"
+fi
+command rm -f "${OUTBOUND_OK_MARKER}"
+unset CLAUDE_GUARD_DECISION OC_ASK_OUT OC_ASK_RC OC_RESTART_CMD
+
+# --- ヒアドキュメント: 本文は見ない（シェルに食わせる本文も見ない＝既知の抜け） ---
+assert 0 guard-outbound-comms.sh "bash に渡すヒアドキュメントの本文は見ない（既知の抜け）" "$(oc_bash "$(printf "bash <<'EOF'\ngh pr comment 1 --body hi\nEOF")")"
+assert 0 guard-outbound-comms.sh "題名に括弧とシェルの名前がある PR 本文のヒアドキュメントは見ない" "$(oc_bash "$(printf 'gh pr create --title "fix (bash 3.2) compat" --body "$(cat <<EOF\ngh pr comment 1 --body hi\nEOF\n)"')")"
+assert 0 guard-outbound-comms.sh "コミットメッセージのヒアドキュメント本文は見ない" "$(oc_bash "$(printf "git commit -F - <<'EOF'\ngh pr comment 1 --body hi\nEOF")")"
+assert 0 guard-outbound-comms.sh "ファイルに書くだけのヒアドキュメント本文は見ない" "$(oc_bash "$(printf "cat > notes.sh <<'EOF'\ngh pr comment 1 --body hi\nEOF\necho done")")"
+assert 0 guard-outbound-comms.sh "<<- の字下げした終端までを本文として扱う" "$(oc_bash "$(printf "cat <<-EOF\n\tgh pr comment 1 --body hi\n\tEOF\necho done")")"
+assert 2 guard-outbound-comms.sh "本文が終わったあとの発信はブロック" "$(oc_bash "$(printf "cat > notes.txt <<'EOF'\nhello\nEOF\ngh pr comment 1 --body hi")")"
+assert 0 guard-outbound-comms.sh "シェルに渡す本文でも、発信が無ければ許可" "$(oc_bash "$(printf "bash <<'EOF'\necho hello\nls -la\nEOF")")"
+assert 0 guard-outbound-comms.sh "題名にシェルの名前がある PR 本文のヒアドキュメントは見ない" "$(oc_bash "$(printf 'gh pr create --title "fix: bash 3.2 で落ちる" --body "$(cat <<EOF\ngh pr comment 1 --body hi\nEOF\n)"')")"
+assert 0 guard-outbound-comms.sh "環境変数付きの PR 作成でも、題名のシェル名で本文を見ない" "$(oc_bash "$(printf 'GH_TOKEN=x gh pr create --title "fix: bash 3.2 で落ちる" --body "$(cat <<EOF\ngh pr comment 1 --body hi\nEOF\n)"')")"
+assert 0 guard-outbound-comms.sh "timeout 付きの PR 作成でも、題名のシェル名で本文を見ない" "$(oc_bash "$(printf 'timeout 60 gh pr create --title "run sh scripts" --body "$(cat <<EOF\ngh pr comment 1 --body hi\nEOF\n)"')")"
+assert 2 guard-outbound-comms.sh "区切り語を読み違えて終端が無いときは、後ろの発信を見逃さない" "$(oc_bash "$(printf "cat > notes.txt <<'EOF-1'\nhello\nEOF-1\ngh pr comment 1 --body hi")")"
+
+# 行数の多い本文でも hook の制限時間（5 秒）に届かない
+OC_LONG="$(printf "cat > notes.txt <<'EOF'\n"; i=0; while [ "${i}" -lt 4000 ]; do echo "line ${i}"; i=$((i + 1)); done; printf 'EOF\necho done')"
+OC_T0=${SECONDS}
+assert 0 guard-outbound-comms.sh "4,000 行のヒアドキュメント本文でも許可" "$(oc_bash "${OC_LONG}")"
+if [ $((SECONDS - OC_T0)) -le 3 ]; then
+    PASS=$((PASS + 1)); echo "  ok: 4,000 行のヒアドキュメント本文を 3 秒以内に処理する"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: 4,000 行のヒアドキュメント本文に $((SECONDS - OC_T0)) 秒かかった"
+fi
+unset OC_LONG OC_T0
 
 echo "== guard-hits テレメトリ =="
 
@@ -1506,6 +1577,42 @@ if [ -f "${BASH_GUARD_OK_MARKER}" ]; then
 else
     PASS=$((PASS + 1)); echo "  ok: 期限切れマーカーも消費して消す"
 fi
+
+# --- 確認画面モード（CLAUDE_GUARD_DECISION=ask）---
+# exit 0 で permissionDecision:"ask" を返し、承認マーカーは見ない
+export CLAUDE_GUARD_DECISION=ask
+command rm -f "${BASH_GUARD_OK_MARKER}"
+assert_out '"permissionDecision":"ask"' bash-guard.sh "ask モード: パッケージ導入は確認画面に回す" "$(bash_json "npm install left-pad")"
+assert 0 bash-guard.sh "ask モード: 確認画面に回すときは exit 0" "$(bash_json "npm install left-pad")"
+assert_out 'typosquatting' bash-guard.sh "ask モード: 確認画面に理由を載せる" "$(bash_json "npm install left-pad")"
+assert_out '"permissionDecision":"allow"' bash-guard.sh "ask モード: 安全なコマンドは従来どおり allow" "$(bash_json "ls -la")"
+check_logged "ask モード: 確認画面に回したことを記録する" "pkg-install-asked" bash-guard.sh "$(bash_json "npm install left-pad")"
+touch "${BASH_GUARD_OK_MARKER}"
+assert_out '"permissionDecision":"ask"' bash-guard.sh "ask モード: マーカーがあっても確認画面" "$(bash_json "npm install left-pad")"
+if [ -f "${BASH_GUARD_OK_MARKER}" ]; then
+    PASS=$((PASS + 1)); echo "  ok: ask モード: マーカーを消費しない"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: ask モード: マーカーを消費した"
+fi
+command rm -f "${BASH_GUARD_OK_MARKER}"
+# allowlist の残りの再検査が ask を返したら、捨てずに確認画面へ回す
+assert_out '"permissionDecision":"ask"' bash-guard.sh "ask モード: allowlist の後ろに連結したパッケージ導入は確認画面" "$(bash_json "echo hello-allowlisted; npm install left-pad")"
+assert_out 'allowlist に当たった部分は許可済み' bash-guard.sh "ask モード: allowlist の残りだと分かる理由を載せる" "$(bash_json "echo hello-allowlisted; npm install left-pad")"
+assert_out '"permissionDecision":"allow"' bash-guard.sh "ask モード: allowlist + 安全なコマンドは allow" "$(bash_json "echo hello-allowlisted && ls -la")"
+unset CLAUDE_GUARD_DECISION
+
+# --- 行数の多いコマンド: 先頭語の取り出しで落ちて、後段の検査が抜けない ---
+BG_LONG="npm install left-pad$(i=0; while [ "${i}" -lt 400 ]; do printf '\necho hello'; i=$((i + 1)); done)"
+assert 2 bash-guard.sh "400 行続くコマンドでも先頭のパッケージ導入をブロック" "$(bash_json "${BG_LONG}")"
+BG_LONG="ls -la$(i=0; while [ "${i}" -lt 400 ]; do printf '\necho hello'; i=$((i + 1)); done)"
+command rm -f "${HOOKS_ERROR_LOG}"
+assert 0 bash-guard.sh "400 行続く安全なコマンドは許可" "$(bash_json "${BG_LONG}")"
+if [ ! -s "${HOOKS_ERROR_LOG}" ]; then
+    PASS=$((PASS + 1)); echo "  ok: 400 行続くコマンドで異常終了の痕跡が残らない"
+else
+    FAIL=$((FAIL + 1)); echo "  NG: 400 行続くコマンドで異常終了した: $(cat "${HOOKS_ERROR_LOG}")"
+fi
+unset BG_LONG
 
 # --- ブロック理由が stderr（モデルが読む面）に出ること ---
 BG_ERR="$(printf '%s' "$(bash_json "npm install left-pad")" | bash "${HOOKS_DIR}/bash-guard.sh" 2>&1 >/dev/null || true)"

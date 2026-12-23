@@ -64,7 +64,7 @@ touch .claude-review-gate
 
 ## 注意事項
 
-- **手順 5 で `bash-guard.sh` に止められることがある**（信頼 org 外への push は exit 2）。`~/.claude/hooks/gh-trusted-orgs.txt` に対象 owner が無いのが原因なので、レビューをやり直さず、ブロック文が出す 1 行（`echo '<owner>' >> ~/.claude/hooks/gh-trusted-orgs.txt`）をユーザーに提示して判断を仰ぐ。会社固有の owner なら、書き先を `~/.claude/private/gh-trusted-orgs.txt` に替えて提示する（前者は公開リポに入る）。自分で追記しない・`bash-guard-ok` マーカーを勝手に作らない
+- **手順 5 で `bash-guard.sh` の確認画面が出ることがある**（信頼 org 外への push）。`~/.claude/hooks/gh-trusted-orgs.txt` に対象 owner が無いのが原因なので、レビューをやり直さず、その場はユーザーが確認画面で決める。恒久的に通すなら、確認画面の理由に出る 1 行（`echo '<owner>' >> ~/.claude/hooks/gh-trusted-orgs.txt`）をユーザーに提示して判断を仰ぐ。会社固有の owner なら、書き先を `~/.claude/private/gh-trusted-orgs.txt` に替えて提示する（前者は公開リポに入る）。自分で追記しない
 - ゲートが検査するのは **Claude Code が実行する git push だけ**。ユーザーが自分のターミナルから push する分には関与しない
 - 緊急バイパスは**ユーザーが明示的に承認した場合のみ** `CLAUDE_REVIEW_BYPASS=1 git push`。Claude の判断で勝手に使わない
 - ゲートなしのリポでもこのスキル自体は実行できる（記録は残るが push は自由）

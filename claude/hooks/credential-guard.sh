@@ -2,10 +2,9 @@
 # credential-guard.sh — Read ツールが認証情報ファイルを読もうとしたら確認を求める
 set -euo pipefail
 
-# 注意: この環境は permissions.defaultMode "auto" で、下の "ask" は確認プロンプトを出さずに
-# 素通りする（CLAUDE.md の実測）。実効的な歯止めは settings.local.json の Read deny 側。
-# ここを exit 2 にしないのは、basename の credential/secret 一致が secret_manager.go のような
-# ソースにも当たり、止めると通常の作業が詰まるため。
+# 下の "ask" は、auto モードでも確認画面になる（2026-12-23 実測。「素通りする」は古い版の挙動）。
+# exit 2 にしないのは、basename の credential/secret 一致が secret_manager.go のような
+# ソースにも当たり、止めると通常の作業が詰まるため。settings.local.json の Read deny も併せて効く。
 
 HOOKS_ERROR_LOG="${HOOKS_ERROR_LOG:-${HOME}/.claude/hooks-error.log}"
 log_fail() {

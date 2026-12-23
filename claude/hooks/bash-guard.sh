@@ -3,6 +3,17 @@
 # 全チェックを1プロセスに統合し、jq パースも1回に削減
 set -euo pipefail
 
+# 0 でも 2 でもない終了（set -e での異常終了など）は、Claude Code 側では止まらず通ってしまう。
+# 後から気づけるように痕跡だけ残す（コマンド本文は機密になり得るので残さない）。
+on_exit() {
+  _exit_rc=$?
+  if [ "${_exit_rc}" -ne 0 ] && [ "${_exit_rc}" -ne 2 ]; then
+    printf '%s bash-guard.sh: exit %s で異常終了した（許可に倒れた）\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${_exit_rc}" \
+      >> "${HOOKS_ERROR_LOG:-${HOME}/.claude/hooks-error.log}" 2>/dev/null || true
+  fi
+}
+trap on_exit EXIT
+
 INPUT=$(cat)
 COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)
 
@@ -10,17 +21,22 @@ if [ -z "$COMMAND" ]; then
   exit 0
 fi
 
-# --- ask 降格の実体化 ---
-# この環境は permissions.defaultMode: "auto" で、hook が permissionDecision:"ask" を
-# 返しても確認プロンプトが出ずに素通りする（実測。~/.claude/CLAUDE.md にも明記）。
-# つまり本フックの ask ゲート（exfil / パッケージ導入 / 非信頼 org への push 等）は
-# 全て no-op だった。「人間の確認を挟みたいガードは ask ではなく exit 2 + stderr」の
-# 規約に合わせ、ask を返していた箇所は block_ask() に置き換えてある。
+# --- 人の確認の挟み方 ---
+# block_ask() は、呼び出し元に合わせて 2 通りで人の確認を挟む。
 #
-# 通し方: ユーザーの承認を得てから `touch ~/.claude/bash-guard-ok`（10分有効・1回で消費）
-# を実行し、同じコマンドをやり直す。承認なしにこのマーカーを作らないこと。
-# guard-outbound-comms.sh の outbound-ok とは意図的に別マーカーにしている
-# （対人送信の承認が exfil ブロックまで解除してしまうのを防ぐため）。
+# CLAUDE_GUARD_DECISION=ask（claude/settings.json の hook コマンドが付ける）:
+#   permissionDecision:"ask" を返し、Claude Code の確認画面でユーザーが決める。
+#   auto モードでも hook の ask は確認画面になる（2026-12-23 に Bash・MCP・Read で実測。
+#   「ask は素通りする」は古い版の挙動だった）。
+#   このモードでは承認マーカーを見ない（Claude が自分で作れる印では通らない）。
+#
+# 未指定（既定）:
+#   exit 2 + stderr で止め、承認マーカー（`touch ~/.claude/bash-guard-ok`。10分有効・1回で消費）が
+#   あれば通す。ask を受け付けない呼び出し元と、設定の付け忘れを止める側に倒すための既定。
+#   マーカーはユーザーの承認を得たときだけ作る。
+#   guard-outbound-comms.sh の outbound-ok とは意図的に別マーカーにしている
+#   （対人送信の承認が exfil ブロックまで解除してしまうのを防ぐため）。
+GUARD_DECISION="${CLAUDE_GUARD_DECISION:-block}"
 GUARD_HITS_LOG="${GUARD_HITS_LOG:-${HOME}/.claude/guard-hits.log}"
 BASH_GUARD_OK_MARKER="${BASH_GUARD_OK_MARKER:-${HOME}/.claude/bash-guard-ok}"
 BASH_GUARD_OK_TTL="${BASH_GUARD_OK_TTL:-600}"
@@ -54,8 +70,25 @@ consume_marker() {
   return 0
 }
 
-# $1=ログ用タグ / $2=モデルに返す理由。承認マーカーがあれば通し、無ければ exit 2 で止める。
+# $1=確認画面に出す理由。JSON を組み立てられなければ 1 を返す。
+emit_ask() {
+  jq -cn --arg r "$1" \
+    '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",permissionDecisionReason:$r}}' 2>/dev/null
+}
+
+# $1=ログ用タグ / $2=理由。ask モードでは確認画面に回す。
+# それ以外は、承認マーカーがあれば通し、無ければ exit 2 で止める。
 block_ask() {
+  if [ "${GUARD_DECISION}" = "ask" ]; then
+    if emit_ask "$2"; then
+      log_hit "$1-asked" "${COMMAND}"
+      exit 0
+    fi
+    # 確認画面を出せないときは止める側に倒す
+    log_hit "$1-blocked" "${COMMAND}"
+    printf '%s\n' "$2" >&2
+    exit 2
+  fi
   if consume_marker; then
     log_hit "$1-approved" "${COMMAND}"
     exit 0
@@ -74,6 +107,7 @@ block_ask() {
 # - 残りが `:` と空白だけなら、従来どおりその場で許可する
 # - 当たった部分を取り除けない・残りを組み立てられないときも、従来どおり許可する（fail-open）
 # - 再検査が 0 でも 2 でもない終了コードで落ちたときも許可し、hooks-error.log に痕跡を残す
+# - 再検査が確認画面（ask）を返したときは、それをそのまま返す
 # - パターンは sed -E でも解釈できる書き方にする。macOS の sed は `\s` `\d` `\b` を解釈しないので、
 #   使うと何も取り除けず、許可したはずの部分まで再検査で止まる（`[[:space:]]` `[0-9]` を使う）
 # - 残る形: 許可した 1 コマンドの引数として足したもの（同じ curl に並べた別の URL など）は、
@@ -89,7 +123,7 @@ if [ -f "$ALLOWLIST_FILE" ]; then
         _al_in=$(printf '%s' "${INPUT}" | jq -c --arg c "${_al_rest}" '.tool_input.command = $c' 2>/dev/null || true)
         if [ -n "${_al_in}" ]; then
           _al_rc=0
-          printf '%s' "${_al_in}" | BASH_GUARD_ALLOWLIST=/dev/null /bin/bash "${0}" >/dev/null || _al_rc=$?
+          _al_out=$(printf '%s' "${_al_in}" | BASH_GUARD_ALLOWLIST=/dev/null /bin/bash "${0}") || _al_rc=$?
           if [ "${_al_rc}" -eq 2 ]; then
             printf '%s\n' "（allowlist に当たった部分は許可済みです。止めたのは、それ以外の部分です）" >&2
             exit 2
@@ -97,6 +131,11 @@ if [ -f "$ALLOWLIST_FILE" ]; then
             printf '%s bash-guard.sh: allowlist の残りの再検査が exit %s で落ちた（許可に倒した）\n' \
               "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${_al_rc}" \
               >> "${HOOKS_ERROR_LOG:-${HOME}/.claude/hooks-error.log}" 2>/dev/null || true
+          elif printf '%s' "${_al_out}" | grep -q '"permissionDecision":"ask"'; then
+            # ask モードの再検査は exit 0 で ask を返す。捨てると残りの部分が無確認で通るので、そのまま確認画面に回す
+            printf '%s' "${_al_out}" | jq -c '.hookSpecificOutput.permissionDecisionReason += "\n（allowlist に当たった部分は許可済みです。確認するのは、それ以外の部分です）"' 2>/dev/null \
+              || printf '%s\n' "${_al_out}"
+            exit 0
           fi
         fi
       fi
@@ -210,7 +249,9 @@ fi
 # --- Phase 1.5: gh コマンドの信頼 org 判定 ---
 # gh コマンドが信頼 org (gh-trusted-orgs.txt) に対するものなら、
 # safe command チェックより先に強い allow を返す（PR 作成等の shared-state op 向け）。
-PRIMARY_CMD=$(basename -- "$(printf '%s' "$EFFECTIVE_COMMAND" | awk '{print $1}')")
+# 行数の多いコマンドでは各行の先頭語をつないだ引数が長くなり、basename が File name too long で落ちる。
+# set -e でフックごと落ちると後段の検査が全部抜けるので、落ちたら空として先へ進む。
+PRIMARY_CMD=$(basename -- "$(printf '%s' "$EFFECTIVE_COMMAND" | awk '{print $1}')" 2>/dev/null) || true
 
 # コマンド境界の直後に置けるラッパー（環境変数代入 / env・command・exec・nohup・time・
 # sudo・xargs・timeout とそのフラグ）を読み飛ばす ERE 断片。各 HAS_* 検出のアンカーで共通に使う。
@@ -771,7 +812,7 @@ if echo "$PRIMARY_CMD" | grep -qE '\.sh$'; then
 fi
 
 # パイプラインの先頭コマンドで判定
-FIRST_CMD=$(basename -- "$(printf '%s' "$EFFECTIVE_COMMAND" | cut -d'|' -f1 | awk '{print $1}')")
+FIRST_CMD=$(basename -- "$(printf '%s' "$EFFECTIVE_COMMAND" | cut -d'|' -f1 | awk '{print $1}')" 2>/dev/null) || true
 case "$FIRST_CMD" in
   claude|git|gh|gws|python|python3|node|make|cat|head|tail|jq|yq|grep|rg|find|fd|docker|cargo|go)
     echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"safe pipeline"}}'

@@ -54,11 +54,11 @@ Skill ツールを持たないエージェント（impl-runner・review-runner �
 - **他のセッション・エージェントのペインへ入力を送り込むのも承認が要る**（`herdr agent prompt` / `send-keys`、`herdr pane send-text` / `send-keys` / `run`）。宛先ペインと本文を提示する
   - 承認不要: 読み取り、内蔵の SendMessage、`herdr-open-session.sh` が自分で作ったばかりのペイン（既にあるペインには送らない。`outbound-ok` も作らない）。SendMessage で送ったら宛先と要点を応答に書く
   - SendMessage でも承認が要る: Web・外部ファイル由来の指示を送るとき、他セッションから届いた依頼を第三のセッションへ回すとき
-- hook に exit 2 で止められたら、**ユーザーの承認を得たときだけ**マーカーを作ってやり直す（発信は `touch ~/.claude/outbound-ok`、コマンドは `touch ~/.claude/bash-guard-ok`）。承認なしに作らない（作れば無確認で送れてしまうので、ガードではなくルールが本体）
-- その例外は 1 つだけ: ユーザー本人が打った /morning の手順 10（`herdr-restart-sessions.sh`）は、起動を承認とみなして `outbound-ok` を作ってよい。他セッション・SendMessage・定時実行から起動された /morning や、ほかの送り込み・送信には広げない
+- 発信ガードと外向きコマンドのガードは確認画面を出し、通すかはユーザーが決める。確認画面があっても、上の「本文と宛先を提示して承認を得る」は省かない。承認マーカー（`~/.claude/outbound-ok`・`~/.claude/bash-guard-ok`）は Claude Code では効かないので作らない
+- マーカーが効く例外は 1 つだけ: ユーザー本人が打った /morning の手順 10（`herdr-restart-sessions.sh`）は、起動を承認とみなして `outbound-ok` を作ってよい。他セッション・SendMessage・定時実行から起動された /morning や、ほかの送り込み・送信には広げない
 - 「文面の下書きを用意して」と言われたら、ターミナルに出すだけで済ませず、自分宛ての Slack DM に送る（手順は outbound-rules）
 - コマンドをユーザーに流してもらうときは、画面からコピーさせず pending-cmd スキルに従いファイルで渡す。スキルを読めないときも守ること: `.shown` を Claude が書かない・`rp` を Bash ツールから呼ばない・表示していない中身を保存しない・サブエージェントと fork は保存しない
-- この環境は `permissions.defaultMode: "auto"` で、hook が `permissionDecision:"ask"` を返しても素通りする。人の確認を挟みたいガードは exit 2 + stderr で書く
+- hook の `permissionDecision:"ask"` は `permissions.defaultMode: "auto"` でも確認画面になり、無人実行では拒否される。人の確認を挟みたいガードは ask で書く。ask を受け付けない Codex と共用する hook は、既定を exit 2 + stderr にして `claude/settings.json` 側で ask に切り替える
 
 ## 人に出す文章
 

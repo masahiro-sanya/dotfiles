@@ -21,7 +21,7 @@ herdr 側の手順:
 - 手が空くまで待つ: `herdr agent wait <pane_id> --until idle --timeout 600000`
 - 投げる（**承認が要る**）: `herdr agent prompt <pane_id> "<本文>" --wait --until idle --timeout 600000`
 
-投げる前に宛先ペインと本文をユーザーに提示して承認を得る。`guard-outbound-comms.sh` が `herdr-agent-send` で exit 2 ブロックするので、承認を得てから `touch ~/.claude/outbound-ok` を実行して投げ直す。例外は 2 つだけ。グローバルルールに書いた /morning 手順 10 の起動と、下の「作業を回す」で新しいセッションを開く `herdr-open-session.sh` の起動（ガードは止めないので `outbound-ok` も作らない）。
+投げる前に宛先ペインと本文をユーザーに提示して承認を得る。`guard-outbound-comms.sh` が `herdr-agent-send` として確認画面を出すので、承認を得てから投げ、確認画面はユーザーが通す（`outbound-ok` は効かないので作らない）。例外は 2 つだけ。グローバルルールに書いた /morning 手順 10 の起動と、下の「作業を回す」で新しいセッションを開く `herdr-open-session.sh` の起動（ガードは止めないので `outbound-ok` も作らない）。
 
 ## 作業を回す（そのリポのセッションで行う）
 
