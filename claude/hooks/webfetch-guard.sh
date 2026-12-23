@@ -10,9 +10,8 @@
 # 長い base64/hex の網羅検査は git SHA / 検索クエリ / 署名付き URL を誤検知するため、
 # allow を絞る側(=誤検知は ask に倒れ安全側)にのみ使い、ask を増やす側には使わない。
 #
-# 注意: この環境は permissions.defaultMode "auto" で、hook の "ask" は確認プロンプトを出さずに
-# 素通りする（CLAUDE.md の実測）。確実に止めたい (1) だけは exit 2 で止める。
-# (3b) の ask は誤検知の多い判断補助なので、素通りを承知でそのまま残している。
+# hook の "ask" は、auto モードでも確認画面になる（2026-12-23 実測。「素通りする」は古い版の挙動）。
+# 確実に止めたい (1) は exit 2 で止め、(3b) は確認画面でユーザーが決める。
 set -uo pipefail
 
 HOOKS_ERROR_LOG="${HOOKS_ERROR_LOG:-${HOME}/.claude/hooks-error.log}"

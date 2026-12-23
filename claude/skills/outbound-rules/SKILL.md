@@ -48,15 +48,17 @@ description: 発信ガード（guard-outbound-comms.sh）か外向きコマン�
 
 ## 発信ガードに止められたとき（guard-outbound-comms.sh）
 
-- exit 2 でブロックされる。本文と宛先をユーザーに提示して承認を得る
-- **ユーザーの承認を得たときだけ** `touch ~/.claude/outbound-ok`（10分有効・1回の送信で消費）を実行してから同じ操作をやり直す
-- 承認なしにこのマーカーを作らない（作れば無確認で送れてしまうので、ガードではなくルールが本体）。例外は CLAUDE.md に書いた /morning 手順 10 の起動だけ
-- 発火とバイパスは `~/.claude/guard-hits.log` に残る
+- Claude Code では確認画面が出る。その前に、本文と宛先をユーザーに提示して承認を得る（確認画面だけで済ませない）
+- 確認画面で通すかはユーザーが決める。`outbound-ok` は効かないので作らない。効くのは CLAUDE.md に書いた /morning 手順 10 の起動だけ
+- 無人実行（`claude -p`・定時実行）では確認画面を出せず、拒否される。やり直さず、送れなかった本文と宛先を報告に書く
+- Codex は確認画面を出せないので exit 2 で止まる。**ユーザーの承認を得たときだけ** `touch ~/.claude/outbound-ok`（10分有効・1回の送信で消費）を実行してから同じ操作をやり直す。承認なしにこのマーカーを作らない（作れば無確認で送れてしまうので、ガードではなくルールが本体）
+- 発火と通過は `~/.claude/guard-hits.log` に残る（確認画面に回した分は `-asked`）
 
 ## 外向き・導入系のコマンドを止められたとき（bash-guard.sh）
 
 - 止める対象: 非信頼 org への `git push` / `gh api` 変更系、`gh gist`、パッケージインストール、認証情報・エンコード・一時ファイルを絡めた外部送信、ローカル HTTP サーバー起動、sandbox 無効化中や WebFetch 直後の外向きコマンド
-- **ユーザーの承認を得たときだけ** `touch ~/.claude/bash-guard-ok`（10分有効・1回で消費）を実行してやり直す
+- Claude Code では確認画面が出て、通すかはユーザーが決める。`bash-guard-ok` は効かないので作らない
+- 確認画面に切り替えていない呼び出し元（`CLAUDE_GUARD_DECISION=ask` を付けずに呼ぶもの）では exit 2 で止まる。**ユーザーの承認を得たときだけ** `touch ~/.claude/bash-guard-ok`（10分有効・1回で消費）を実行してやり直す
 - 対人送信の `outbound-ok` とは別マーカーで、互いに解除しない
 - GitHub の owner 単位で恒久的に信頼するなら `~/.claude/hooks/gh-trusted-orgs.txt`（公開リポに入る。会社固有の owner は `~/.claude/private/gh-trusted-orgs.txt`）に 1 行足す。`~/.claude/hooks/allowlist.txt` はコマンドパターン単位の恒久許可。どちらもユーザーに提示して判断を仰ぎ、自分で足さない
 - ガード自身の説明文を書くだけでも語の並びで発火する。その場合は本文をファイルへ書いてから流す

@@ -25,13 +25,18 @@
 #   - Slack の一斉呼び出しのうち、許可チャンネル × 許可メンション形の組に収まるもの
 #     （下の OUTBOUND_SLACK_MENTION_ALLOW_* を参照。既定は空＝全部ブロック）。
 #
-# 承認後の送り方（ユーザーの承認を得たときだけ）:
-#   touch ~/.claude/outbound-ok   # 承認マーカー（10分有効・1回で消費）
-#   その直後に同じ操作をやり直す
-#
-# exit 2 + stderr でブロックする（この環境は permissions.defaultMode="auto" で、
-# hook が permissionDecision:"ask" を返しても確認プロンプトが出ない＝素通りするため。
-# 実測で gh pr comment / npm install の ask がどちらも無確認で実行された）。
+# 人の確認の挟み方（呼び出し元に合わせて 2 通り）:
+#   CLAUDE_GUARD_DECISION=ask（claude/settings.json の hook コマンドが付ける）:
+#     permissionDecision:"ask" を返し、Claude Code の確認画面でユーザーが決める。
+#     auto モードでも hook の ask は確認画面になる（2026-12-23 に Bash・MCP・Read で実測。
+#     「ask は素通りする」は古い版の挙動だった）。
+#     このモードで承認マーカーが効くのは、開き直しスクリプト（herdr-restart-sessions.sh）の
+#     起動だけ。/morning 手順 10 を確認なしで通すためで、ほかの送信はマーカーでは通らない。
+#   未指定（既定）:
+#     exit 2 + stderr で止め、承認マーカーがあれば通す。ask を受け付けない呼び出し元（Codex）と、
+#     設定の付け忘れを止める側に倒すための既定。
+#       touch ~/.claude/outbound-ok   # 承認マーカー（10分有効・1回で消費）。ユーザーの承認を得たときだけ
+#       その直後に同じ操作をやり直す
 
 set -u
 
@@ -63,6 +68,7 @@ log_hit() {
 # 10分以内に作られたものだけ有効で、1回使うと消える（1承認1送信）。
 OUTBOUND_OK_MARKER="${OUTBOUND_OK_MARKER:-${HOME}/.claude/outbound-ok}"
 OUTBOUND_OK_TTL="${OUTBOUND_OK_TTL:-600}"
+GUARD_DECISION="${CLAUDE_GUARD_DECISION:-block}"
 consume_marker() {
     [ -f "${OUTBOUND_OK_MARKER}" ] || return 1
     _now="$(date +%s 2>/dev/null || echo 0)"
@@ -85,22 +91,49 @@ consume_marker() {
 # コミットメッセージや PR 本文はコマンドではないのに、tool_input.command には
 # 丸ごと入ってくる。判定の grep は行単位に効くので、本文中の "gh pr create" 等の
 # 行が実コマンドとして誤検知される（実際に自リポのコミットをブロックした）。
+#
+# 行ごとに外部コマンドを起動しない（1,000 行を超えるコマンドで hook の制限時間に届くため）。
+# 開始行に << が 2 つ以上あるときは、最後の区切り語を取る。
+#
+# シェルに食わせる本文（`bash <<'EOF'`、`cat <<EOF | sh`）も落とすので、その中の発信は見ない（既知の抜け）。
+# 開始行がシェルかどうかを正規表現で見分ける版は、PR の題名にある bash / sh を読み違える誤検知が
+# 直すたびに別の形で出たので入れていない。塞ぐなら、開始行を正規表現で近似せず語に分けて読む。
+#
+# 終端が見つからないまま入力が尽きたら、捨てた行を出し直す。区切り語を読み違えたとき
+# （`<<'EOF-1'` を EOF と読む等）に、後ろのコマンドごと検査から外れるのを防ぐ。
+_HD_START_RE="^.*(^|[^<])<<-?[[:space:]]*['\"]?([A-Za-z_][A-Za-z0-9_]*)"
 strip_heredocs() {
     _delim=''
+    # 捨てた行は配列にためる（文字列の連結でためると、行数の 2 乗で遅くなり 4,000 行で制限時間を超える）
+    _held=()
+    _held_n=0
     while IFS= read -r _line || [ -n "${_line}" ]; do
         if [ -n "${_delim}" ]; then
             # 終端行（<<- 用に先頭タブ/空白を許容）まで本文として捨てる
-            case "$(printf '%s' "${_line}" | /usr/bin/sed 's/^[[:space:]]*//')" in
-                "${_delim}") _delim='' ;;
-            esac
+            _body="${_line#"${_line%%[![:space:]]*}"}"
+            if [ "${_body}" = "${_delim}" ]; then
+                _delim=''
+                _held=()
+                _held_n=0
+            else
+                _held[${_held_n}]="${_line}"
+                _held_n=$((_held_n + 1))
+            fi
             continue
         fi
         printf '%s\n' "${_line}"
         # <<EOF / <<'EOF' / <<-"EOF" の開始を拾う（herestring <<< は対象外）
-        _d="$(printf '%s\n' "${_line}" \
-            | /usr/bin/sed -nE "s/.*(^|[^<])<<-?[[:space:]]*['\"]?([A-Za-z_][A-Za-z0-9_]*).*/\\2/p")"
-        [ -n "${_d}" ] && _delim="${_d}"
+        case "${_line}" in
+            *'<<'*) ;;
+            *) continue ;;
+        esac
+        if [[ "${_line}" =~ ${_HD_START_RE} ]]; then
+            _delim="${BASH_REMATCH[2]}"
+        fi
     done
+    if [ -n "${_delim}" ] && [ "${_held_n}" -gt 0 ]; then
+        printf '%s\n' "${_held[@]}"
+    fi
 }
 
 # ---- GitHub コメントの bot 宛判定 ----
@@ -195,7 +228,8 @@ cmd_matches() {
 # 対人送信なら "分類<TAB>理由" を stdout に出して return 0、非該当は return 1。
 # $2 は再帰の深さ。`bash -c '…'` の中身を見に行くときだけ増える（外から渡さない）。
 classify_command() {
-    local _cmd _depth _inner _hit _cmd_head _wrap _path _cmd_pos _gh_opts _body _gog_flag _gog _gmail _rs_end
+    local _cmd _depth _inner _hit _cmd_head _wrap _path _cmd_pos _gh_opts _body _gog_flag _gog _gmail _rs_end _restart_hit
+    _restart_hit=''
     _depth="${2:-0}"
     _cmd="$(printf '%s\n' "$1" | strip_heredocs)"
     [ -z "${_cmd}" ] && return 1
@@ -234,8 +268,13 @@ classify_command() {
         _inner="$(printf '%s\n' "${_inner}" | /usr/bin/sed -E 's/^["'"'"']//; s/["'"'"'][[:space:]]*$//')"
         if [ -n "${_inner}" ] && [ "${_inner}" != "${_cmd}" ] \
             && _hit="$(classify_command "${_inner}" "$((_depth + 1))")"; then
-            printf '%s\n' "${_hit}"
-            return 0
+            # 開き直しだけは返さずに持っておく（理由は下の開き直しの判定を参照）
+            if [ "${_hit%%	*}" = "herdr-restart-sessions" ]; then
+                _restart_hit="${_hit}"
+            else
+                printf '%s\n' "${_hit}"
+                return 0
+            fi
         fi
     fi
 
@@ -320,8 +359,9 @@ classify_command() {
     _rs_end='([[:space:]"'"'"';&|)`]|$)'
     if cmd_matches "${_cmd_pos}herdr-restart-sessions(\.sh)?${_rs_end}" \
         || cmd_matches "${_cmd_pos}(bash|sh|zsh|dash|ksh|source|\.)([[:space:]]+[^[:space:]|;&<>]+)*[[:space:]]+${_path}herdr-restart-sessions(\.sh)?${_rs_end}"; then
-        printf 'herdr-agent-send\t他のセッションのペインを開き直そうとしています（/handoff・/exit・claude の起動を送り込む）。宛先ペインをユーザーに提示して承認を得てください。\n'
-        return 0
+        # ここでは返さず、ほかの発信が無いことを最後まで見てから返す。この分類だけは確認画面モードでも
+        # 承認マーカーで通るので、先に返すと `<開き直し>; <メール送信>` がマーカー 1 つで無確認になる
+        _restart_hit="$(printf 'herdr-restart-sessions\t他のセッションのペインを開き直そうとしています（/handoff・/exit・claude の起動を送り込む）。宛先ペインをユーザーに提示して承認を得てください。\n')"
     fi
 
     # メール送信（gogcli）。gmail には mail / email の別名、トップレベルに `gog send`
@@ -349,6 +389,10 @@ classify_command() {
         return 0
     fi
 
+    if [ -n "${_restart_hit}" ]; then
+        printf '%s\n' "${_restart_hit}"
+        return 0
+    fi
     return 1
 }
 
@@ -538,11 +582,27 @@ classify_mcp() {
     return 1
 }
 
-# 分類結果（"分類<TAB>理由"）を受けてブロック（または承認済みなら通過）する
+# 分類結果（"分類<TAB>理由"）を受けて、人の確認を挟む（承認済みなら通す）
 # $1="分類<TAB>理由" $2=ログ用の対象要約
 decide() {
     _kind="${1%%	*}"
     _reason="${1#*	}"
+    if [ "${GUARD_DECISION}" = "ask" ]; then
+        # マーカーが効くのは開き直しスクリプトの起動だけ（/morning 手順 10 の例外）
+        if [ "${_kind}" = "herdr-restart-sessions" ] && consume_marker; then
+            log_hit "${_kind}-approved" "$2"
+            exit 0
+        fi
+        if /usr/bin/jq -cn --arg r "対人送信ガード: ${_reason}" \
+            '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"ask",permissionDecisionReason:$r}}' 2>/dev/null; then
+            log_hit "${_kind}-asked" "$2"
+            exit 0
+        fi
+        # 確認画面を出せないときは止める側に倒す
+        log_hit "${_kind}-blocked" "$2"
+        echo "対人送信ガード: ${_reason}" >&2
+        exit 2
+    fi
     if consume_marker; then
         log_hit "${_kind}-approved" "$2"
         exit 0

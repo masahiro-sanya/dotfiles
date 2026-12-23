@@ -69,12 +69,12 @@
           },
           {
             "type": "command",
-            "command": "~/.claude/hooks/bash-guard.sh",
+            "command": "CLAUDE_GUARD_DECISION=ask ~/.claude/hooks/bash-guard.sh",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "bash ~/.claude/hooks/guard-outbound-comms.sh",
+            "command": "CLAUDE_GUARD_DECISION=ask bash ~/.claude/hooks/guard-outbound-comms.sh",
             "timeout": 5
           }
         ]
@@ -84,7 +84,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ~/.claude/hooks/guard-outbound-comms.sh",
+            "command": "CLAUDE_GUARD_DECISION=ask bash ~/.claude/hooks/guard-outbound-comms.sh",
             "timeout": 5
           },
           {

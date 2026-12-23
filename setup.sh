@@ -235,6 +235,27 @@ fi
 echo "--- mise ---"
 backup_and_link "$DOTFILES_DIR/mise/config.toml" "$HOME/.config/mise/config.toml"
 
+# --- node (~/.local/bin/node) ---
+# launchd のジョブやプラグインの hook は PATH が狭く、バージョン管理ツール（nodenv・nvm 等）が
+# 入れた node を見つけられないことがある。そういう呼び出し元も探す ~/.local/bin にリンクを置く。
+# 既にあるファイルと生きているリンクには触らず、切れたリンクだけ張り直す。
+# リンク先は、この setup.sh を流したシェルの PATH で見つかった node。版ごとのパスを返す
+# ツールでは版を消すとリンクが切れるので、そのときは setup.sh を流し直す。
+echo "--- node ---"
+NODE_LINK="$HOME/.local/bin/node"
+NODE_SRC="$(command -v node 2>/dev/null || true)"
+if [ -x "$NODE_LINK" ]; then
+    warn "Already present: $NODE_LINK"
+elif [ -e "$NODE_LINK" ]; then
+    warn "Not a usable node (left as is): $NODE_LINK"
+elif [ -z "$NODE_SRC" ] || [ "${NODE_SRC#/}" = "$NODE_SRC" ] || [ "$NODE_SRC" = "$NODE_LINK" ]; then
+    warn "node not found in PATH: $NODE_LINK は作らない"
+else
+    mkdir -p "$HOME/.local/bin"
+    ln -sfn "$NODE_SRC" "$NODE_LINK"
+    info "Linked: $NODE_LINK -> $NODE_SRC"
+fi
+
 # --- launchd (launchd/*.plist.template) ---
 # plist はマシンごとに異なる絶対パス（$HOME / dotfiles の置き場）を含むため symlink できない。
 # リポにはプレースホルダ入りのテンプレートだけを置き、ここで実パスを埋めて生成する。
