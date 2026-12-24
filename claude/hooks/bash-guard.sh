@@ -81,19 +81,19 @@ emit_ask() {
 block_ask() {
   if [ "${GUARD_DECISION}" = "ask" ]; then
     if emit_ask "$2"; then
-      log_hit "$1-asked" "${COMMAND}"
+      log_hit "$1-asked" "${COMMAND_ORIG:-${COMMAND}}"
       exit 0
     fi
     # 確認画面を出せないときは止める側に倒す
-    log_hit "$1-blocked" "${COMMAND}"
+    log_hit "$1-blocked" "${COMMAND_ORIG:-${COMMAND}}"
     printf '%s\n' "$2" >&2
     exit 2
   fi
   if consume_marker; then
-    log_hit "$1-approved" "${COMMAND}"
+    log_hit "$1-approved" "${COMMAND_ORIG:-${COMMAND}}"
     exit 0
   fi
-  log_hit "$1-blocked" "${COMMAND}"
+  log_hit "$1-blocked" "${COMMAND_ORIG:-${COMMAND}}"
   printf '%s\n%s\n' "$2" "ユーザーの承認を得たら \`touch ~/.claude/bash-guard-ok\`（10分有効・1回で消費）を実行してから同じ操作をやり直してください。承認なしにこのマーカーを作らないこと。" >&2
   exit 2
 }
@@ -144,6 +144,546 @@ if [ -f "$ALLOWLIST_FILE" ]; then
     fi
   done < "$ALLOWLIST_FILE"
 fi
+
+# --- Phase 0.4: 読み取りだけの curl を検査の対象から外す ---
+# 監視 API の読み取りのたびに確認画面が出ていた。
+# 並んだコマンドを先頭から読み、次の 2 つがそろうときだけ curl を `:` に置き換えて下の検査に通す。
+#   1. curl が全部、Google Cloud の読み取り系 API（READ_HOSTS）への GET だと言い切れる。
+#      -d / --data-urlencode は -G があり、値が `名前=…` の形のときだけ（`@file` でファイルを読ませない）
+#   2. 残りのコマンドが全部、PLAIN（外に送らず、受け取ったものを実行しないもの）にある
+# 公開ページの取得は外さない（中身を誰でも書けるので、並べてよいコマンドを言い切れない）。
+# 危ないコマンドを数え上げる作りにしない（nc を足せば ncat、sh を足せば fish と、必ず漏れる）。
+# 知らないコマンド・フラグ・書き方が 1 つでもあれば何も外さない（従来どおりの検査に回る）。
+# python3 が無い・落ちた・時間切れのときも何も出さず、呼び出し側は元のコマンドのまま検査する。
+# python3 は -I で呼ぶ（作業ディレクトリに置かれた json.py 等を読み込まない）。
+strip_read_only_curl() {
+  python3 -I - "$1" <<'PYEOF' 2>/dev/null
+import itertools, os, re, signal, sys
+cmd = sys.argv[1]
+READ_HOSTS = {h + ".googleapis.com" for h in (
+    "monitoring", "logging", "clouderrorreporting", "cloudresourcemanager", "serviceusage",
+    "cloudbilling", "cloudtrace", "recommender", "run", "sqladmin", "redis", "firestore")}
+# 長いコマンドの読み取りや正規表現で詰まったときは、何も出さずに終わる（元のコマンドのまま検査される）
+signal.setitimer(signal.ITIMER_REAL, 2.5)
+# 値を取らないフラグ / 値を取るが外に送らないフラグ
+SHORT0, SHORT1 = set("sSfGgiILvN46"), set("omwD")
+LONG0 = {"--silent", "--show-error", "--fail", "--get", "--head", "--include", "--location",
+         "--compressed", "--verbose", "--create-dirs", "--http1.1", "--http2", "--globoff", "--no-buffer"}
+LONG1 = {"--output", "--max-time", "--connect-timeout", "--retry", "--retry-delay", "--write-out",
+         "--dump-header", "--max-redirs"}
+# -w は %{名前} だけ（%output{…} はファイルに書き、@… はファイルを読む）
+WRITE_OUT = re.compile(r"(?!@)(?:[^%]|%\{\w+\})*")
+DATA = {"-d", "--data", "--data-urlencode", "--data-raw"}
+SAFE_SUB = re.compile(r"\$\((?:gcloud auth (?:application-default )?print-access-token(?: 2>/dev/null)?"
+                      r"|date(?: [^$`();|&<>]*)?)\)")
+DATA_FILE = re.compile(r"(^/dev/(null|stderr|stdout)|\.(html?|jsonl?|txt|md|xml|csv|tsv|log))$", re.I)
+# 引用符の外の $(date …) は、空白や改行が出ると別の引数に割れるので、割れない書式だけ認める
+SAFE_BARE_SUB = re.compile(r"\$\((?:gcloud [^)]*|date(?: (?:[\w:./+-]|%[YmdHMSsFTjzZ])+)*)\)")
+# 認めるのは ${x} ${#x} ${x[@]} ${x[0]} ${x:0:3} ${x:-…} ${x%…} ${x#…} ${x/…} だけ。
+# ほかの書き方（${x[y]} ${x:y} ${~x} ${(e)x} ${x@P} など）は、変数の中身を実行しうる
+PARAM = re.compile(r"\$\{#?\w+(?:\[(?:[@*]|-?\d+)\])?(?::\d+(?::\d+)?|(?::?[-+?]|[%#/])[^{}()\"'`\\$\s=]*)?\}")
+# curl と並んでいてよいコマンド。外に送らず、受け取ったものを実行しないものだけを書く
+PLAIN = set("""echo jq head tail uniq wc cut tr grep cat tac sleep cd pwd ls true false : date stat
+    basename dirname cmp diff shasum md5 nl comm fold rev seq mkdir rm touch wait continue break exit
+    sed gcloud awk sort rg""".split())
+# gcloud は、種類の名前の並び → 読み取りの動詞、の形だけ（ssh / scp / deploy / access などは入れない）
+GCLOUD_READ = re.compile(r"(?:(?:alpha|beta|logging|compute|projects|redis|instances|clusters|container|run|services|jobs|revisions|sql|iam"
+                         r"|service-accounts|roles|monitoring|policies|dashboards|channels|backend-services|url-maps|forwarding-rules"
+                         r"|security-policies|pubsub|topics|subscriptions|secrets|versions|functions|builds|metrics|sinks|buckets|databases"
+                         r"|operations|scheduler|networks|subnets|addresses|firewall-rules|disks|snapshots|node-pools|recommender"
+                         r"|recommendations|auth) )+(?:list|describe|read|get-iam-policy)(?: |$)"
+                         r"|auth (?:application-default )?print-access-token$|config get(?:-value)? ")
+# sed は、行の選択と p / d / q / =、フラグが g / p / I / 数字だけの s に限る（w と e は書き込みと実行）
+SED_ADDR = r"(?:\d+|\$|/(?:\\.|[^/\\\[\n])+/)"
+SED_CMD = r"(?:%s(?:,%s)?)?\s*!?\s*(?:[pdq=]|s([/|#,@:])(?:\\.|(?!\%%d)[^\\\[\n]|\[\^?(?:(?!\%%d)[^\\\[\]\n])+\])*\%%d(?:\\.|(?!\%%d)[^\\\n])*\%%d[gpI\d]*)" % (SED_ADDR, SED_ADDR)
+SED_SCRIPT = re.compile(r"\s*%s(?:\s*[;\n]\s*%s)*\s*;?\s*" % (SED_CMD.replace("%d", "1"), SED_CMD.replace("%d", "2")))
+CONFIG = re.compile(r"(?:^|[\s/\"'=>~])\.(?:claude|codex|config|ssh|git|github|githooks|vscode|cursor)(?![\w.-])"
+                    r"|\.(?:zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile|gitconfig|npmrc|envrc)\b"
+                    r"|(?:CLAUDE|AGENTS|SKILL|MEMORY)(?:\.local)?\.md|(?:package|settings(?:\.local)?|\.?mcp|hooks)\.json", re.I)
+# 代入されるとコマンドの動きが変わる変数と、シェルが自分で書き換える変数。代入があれば外さない
+SPECIAL = re.compile(r"(?i)(?:path|cdpath|fpath|ifs|home|zdotdir|env|bash_env|match|mbegin|mend|pwd|oldpwd|reply|optarg|optind"
+                     r"|xdg_\w*|random|seconds|status|argv|.*proxy|(?:ld|dyld|perl|python|ruby|node|curl|ssl|jq|grep|ripgrep|awk|cloudsdk|google|lc|zsh|bash)_?\w*|_)$")
+
+
+class Bad(Exception):
+    pass
+
+
+outputs = []    # curl 以外のコマンドの出力先（代入が出そろってから data_file で見る）
+assigned = {}   # 変数名 → コマンド全体で入りうる値（決め打ちでない代入は None）
+
+
+def spreads(parts):
+    """1 語に見えて、複数の引数に広がりうるか（引用符の外の配列・$( )・グロブ・波括弧）"""
+    for kind, text, quoted in parts:
+        if quoted:
+            continue
+        if kind == "lit" and re.search(r"[*?\[\]{}]", text):
+            return True
+        if kind == "sub" and not SAFE_BARE_SUB.fullmatch(text):
+            return True
+        if kind == "var":
+            got = assigned.get(text)
+            if not got or any(v is None or re.search(r"[\s*?\[]", v) for v in got):
+                return True
+    return False
+
+
+def data_file(words):
+    """出力先。取得したものを、設定やスクリプトとして置けないようにする。
+    変数に入りうる値を全部当てはめても、/tmp の下か /dev/null などだと言い切れるものだけを認める"""
+    if not all(w[-1][0] == "lit" and DATA_FILE.search("".join(t for _, t, _ in w)) for w in words):
+        raise Bad()
+    for w in words:
+        names = sorted({t for k, t, _ in w if k == "var"})
+        values = [assigned.get(x) or [None] for x in names]
+        total = 1
+        for v in values:
+            total *= len(v)
+        if spreads(w) or any(k == "sub" for k, _, _ in w) or any(None in v for v in values) or total > 200:
+            raise Bad()
+        for got in itertools.product(*values):
+            env = dict(zip(names, got))
+            path = "".join(env[t] if k == "var" else t for k, t, _ in w)
+            if not re.match(r"(?:/private)?/tmp/|/dev/(?:null|stderr|stdout)$", path) or ".." in path or CONFIG.search(path):
+                raise Bad()
+
+
+def split(i, one=False, loose=False):
+    """cmd[i:] から 1 コマンド分を単語に分ける。単語は (種類, 文字列, 引用符の中か) の並び。
+    loose は curl 以外のコマンド用で、グロブと入力のリダイレクトも読む。
+    $( ) は SAFE_SUB だけで、それ以外の入れ子は認めない"""
+    words, redirects, cur, to_redirect = [], [], None, False
+    n = len(cmd)
+
+    def add(kind, text, quoted):
+        nonlocal cur
+        if cur is None:
+            cur = []
+        cur.append((kind, text, quoted))
+
+    def flush():
+        nonlocal cur, to_redirect
+        if cur is not None:
+            (redirects if to_redirect else words).append(cur)
+            to_redirect = False
+        cur = None
+
+    def expansion(i, quoted):
+        m = re.compile(r"\$(?:([0-9]|[A-Za-z_]\w*)|\{(\w+)\})").match(cmd, i)
+        if m:
+            # zsh の $x[…] は添字で、中身を計算式として評価する（変数の値に書いた $( ) まで実行される）
+            if m.group(1) and re.compile(r"(?:\\\n)*\[").match(cmd, m.end()):
+                raise Bad()
+            add("var", m.group(1) or m.group(2), quoted)
+            return m.end()
+        m = SAFE_SUB.match(cmd, i)
+        if not m and loose:
+            m = PARAM.match(cmd, i) or re.compile(r"\$[?#@*$!-](?![\w{])").match(cmd, i)
+        if not m:
+            raise Bad()
+        add("sub", m.group(0), quoted)
+        return m.end()
+
+    while i < n:
+        c = cmd[i]
+        if c in " \t":
+            if one:
+                break
+            flush()
+            i += 1
+        elif c == "\\":
+            if i + 1 >= n:
+                raise Bad()
+            if cmd[i + 1] != "\n":  # 行の継続は単語を区切らない（前後がつながって 1 語になる）
+                add("lit", cmd[i + 1], True)
+            i += 2
+        elif c in "\n;|&)`":
+            if cmd.startswith("&>", i):
+                raise Bad()
+            break
+        elif c == "'":
+            j = cmd.find("'", i + 1)
+            if j < 0:
+                raise Bad()
+            add("lit", cmd[i + 1:j], True)
+            i = j + 1
+        elif c == '"':
+            add("lit", "", True)
+            i += 1
+            while True:
+                if i >= n or cmd[i] == "`":
+                    raise Bad()
+                if cmd[i] == '"':
+                    i += 1
+                    break
+                if cmd[i] == "\\" and i + 1 < n:
+                    if cmd[i + 1] in '"\\$`':
+                        add("lit", cmd[i + 1], True)
+                    elif cmd[i + 1] != "\n":
+                        add("lit", cmd[i:i + 2], True)
+                    i += 2
+                elif cmd[i] == "$" and cmd[i + 1:i + 2] not in ('"', " ") and not (loose and cmd[i + 1:i + 2] in tuple("|)/,;'")):  # zsh は $=x $~x $^x も展開する
+                    i = expansion(i, True)
+                else:
+                    add("lit", cmd[i], True)
+                    i += 1
+        elif loose and cmd.startswith("$'", i):
+            # \x24 のような書き方は中身を読めないので、\t と \n だけ
+            m = re.compile(r"\$'((?:[^'\\]|\\[tn])*)'").match(cmd, i)
+            if not m:
+                raise Bad()
+            add("lit", m.group(1), True)
+            i = m.end()
+        elif c == "$":
+            i = expansion(i, False)
+        elif c == ">":
+            if cur is not None and re.fullmatch(r"\d", "".join(t for _, t, _ in cur)):
+                cur = None
+            flush()
+            if to_redirect:
+                raise Bad()
+            # `>&1a.sh` はファイルへの書き込みなので、番号の後ろで語が切れるものだけ
+            m = re.compile(r">(?:&[\d-](?=[\s;|&)]|$)|[>|!]?)").match(cmd, i)
+            i = m.end()
+            if "&" not in m.group(0):
+                if loose:
+                    got = split(re.compile(r"[ \t]*").match(cmd, i).end(), one=True, loose=True)[1]
+                    if len(got) != 1:  # 行の継続の後ろにある出力先など、読めなかったもの
+                        raise Bad()
+                    outputs.extend(got)
+                if i < n and cmd[i] in "(&":
+                    raise Bad()
+                to_redirect = True
+        elif loose and c == "<" and cmd[i + 1:i + 2] not in ("<", ">", "&", "("):
+            flush()
+            if to_redirect:
+                raise Bad()
+            i, to_redirect = i + 1, True
+        elif c in "<(" or (c in "{}*?[]" and not loose):
+            raise Bad()
+        elif c == "#" and cur is None:
+            break
+        else:
+            add("lit", c, False)
+            i += 1
+    flush()
+    if to_redirect:
+        raise Bad()
+    return i, words, redirects
+
+
+def lit(parts):
+    return "".join(t for _, t, _ in parts) if all(k == "lit" for k, _, _ in parts) else None
+
+
+def head(parts):
+    """先頭から続く決め打ちの部分"""
+    out = ""
+    for kind, text, _ in parts:
+        if kind != "lit":
+            break
+        out += text
+    return out
+
+
+def one_word(parts):
+    """引用符の外の変数は、配列だと複数の引数に広がる。引用符の中か、割れない $( ) だけ認める"""
+    if spreads(parts) or any(k == "var" and not q for k, _, q in parts):
+        raise Bad()
+
+
+def google(parts):
+    m = re.match(r"https://([a-z]+\.googleapis\.com)/", head(parts))
+    return bool(m) and m.group(1) in READ_HOSTS and \
+        not re.search(r"[{}\[\]\\]", "".join(t for k, t, _ in parts if k == "lit"))
+
+
+def read_only(words, redirects):
+    """読み取り系 API への GET だと言い切れなければ Bad"""
+    urls, heads, agents, data, files = [], [], [], [], list(redirects)
+    get = follow = False
+    i = 0
+
+    def value():
+        nonlocal i
+        i += 1
+        if i >= len(words):
+            raise Bad()
+        return words[i]
+
+    while i < len(words):
+        one_word(words[i])
+        t = lit(words[i])
+        if t is None or not t.startswith("-"):
+            urls.append(words[i])
+        elif t in ("-H", "--header"):
+            heads.append(value())
+        elif t in ("-A", "--user-agent"):
+            agents.append(value())
+        elif t in DATA:
+            data.append(value())
+        elif t in ("-X", "--request"):
+            if lit(value()) not in ("GET", "HEAD"):
+                raise Bad()
+        elif t in LONG0:
+            get |= t == "--get"
+            follow |= t == "--location"
+        elif t in LONG1:
+            v = value()
+            if t in ("--output", "--dump-header"):
+                files.append(v)
+            elif lit(v) is None or (t == "--write-out" and not WRITE_OUT.fullmatch(lit(v))):
+                raise Bad()
+        elif re.fullmatch(r"-[A-Za-z0-9]+", t):
+            for k, c in enumerate(t[1:]):
+                if c in SHORT0:
+                    get |= c == "G"
+                    follow |= c == "L"
+                elif c in SHORT1:
+                    v = [("lit", t[k + 2:], True)] if t[k + 2:] else value()
+                    if c in "oD":
+                        files.append(v)
+                    elif lit(v) is None or (c == "w" and not WRITE_OUT.fullmatch(lit(v))):
+                        raise Bad()
+                    break
+                else:
+                    raise Bad()
+        else:
+            raise Bad()
+        one_word(words[i])
+        i += 1
+    for w in redirects:
+        one_word(w)
+    if not urls or not all(google(w) for w in urls) or follow or (data and not get) \
+            or not all(re.match(r"[A-Za-z][\w.-]*=", head(w)) for w in data) \
+            or not all(re.match(r"[A-Za-z][\w-]*:", head(w)) for w in heads) \
+            or any(lit(w) is None for w in agents):
+        raise Bad()
+    data_file(files)  # ログなどの中身は外から書けるので、スクリプトとして置かせない
+
+
+def awk_writes(code):
+    """print の出力先の > があるか。正規表現・コメント・行の継続があると、文字列の範囲を読み違えるので厳しく見る"""
+    bare = re.sub(r'"(?:\\.|[^"\\])*"', '""', code)
+    if re.search(r"[/#\\]", bare) or bare.count('"') % 2 or re.search(r'"[^"]*[/#]', code):
+        return re.search(r"print[\s\S]*>", code) is not None
+    return re.search(r"print[^;}]*>", bare) is not None
+
+
+def harmless(name, words):
+    """curl と並んでいてよいコマンドか。引数しだいで実行・送信・代入になるものは引数も見る"""
+    if name not in PLAIN:
+        return False
+    texts = [lit(w) for w in words]
+    if name in ("awk", "sed") and any(spreads(w) for w in words):
+        return False
+    if name == "gcloud":
+        return GCLOUD_READ.match(" ".join(t or "\n" for t in texts)) is not None
+    if name == "uniq":  # 2 つ目のファイル名は出力先
+        # `--` の後ろは、- で始まっていてもファイル名になる
+        return "--" not in texts and not any(spreads(w) for w in words) and \
+            sum(t in (None, "-") or not t.startswith("-") for t in texts) < 2
+    if name == "sed":  # 書き込み（w）と実行（e）は、読める形だけを認めて弾く
+        scripts, files, i = [], [], 0
+        while i < len(texts):
+            t = texts[i]
+            if t in ("-e", "-ne", "-Ee", "-nEe"):
+                i += 1
+                scripts.append(texts[i] if i < len(texts) else None)
+            elif t is None or not t.startswith("-"):
+                files.append(t)
+            elif not re.fullmatch(r"-[nEru]+", t):
+                return False
+            i += 1
+        if not scripts:
+            scripts = files[:1]
+        return bool(scripts) and all(t is not None and SED_SCRIPT.fullmatch(t) for t in scripts)
+    if name in ("exit", "break", "continue"):  # 引数を計算式として評価する
+        return all(t is not None and t.isdigit() for t in texts)
+    if name == "sort" and any(  # 長いフラグは --o=… のように縮めて書けるので、認めるものだけを並べる
+            (head(w) or "").startswith("--") and not re.match(
+                r"--(?:reverse|unique|stable|numeric-sort|human-numeric-sort|version-sort|key|field-separator)(?:=|$)", head(w))
+            for w in words):
+        return False
+    if name in ("rg", "sort"):  # 別のコマンドを起動するフラグ（--pre / --compress-program）と sort -o
+        # 途中に変数がある -… は、つながってどのフラグになるか読めない
+        return all(head(w) and not (lit(w) is None and (head(w).startswith("-") or spreads(w))) and not re.match(r"--(pre|host|comp|out|files0)|-[a-zA-Z]*o" if name == "sort" else r"--(pre|host)", head(w))
+                   for w in words)
+    if name == "awk":
+        i = 0
+        while i < len(texts):
+            t = texts[i]
+            if t in ("-F", "-v"):
+                i += 2
+                continue
+            if t is None or re.match(r"-[^Fv]", t) or (
+                    not t.startswith("-F") and re.search(r"system|getline|/inet|@|(?<!\|)\|(?!\|)", t) or awk_writes(t)):
+                return False
+            i += 1
+        return True
+    return True
+
+
+curls = []  # (開始, 終わり, 単語, 保存先)
+ctl = []    # 開いている for と { }
+funcs = set()  # このコマンドの中で定義した関数
+
+
+def note(name, value):
+    # 環境変数の入れ直しは、後ろのコマンドの動きを変えうる
+    if SPECIAL.match(name) or name in os.environ:
+        raise Bad()
+    assigned.setdefault(name, []).append(value)
+
+
+def script(i, nested=False):
+    """cmd[i:] を順に読み、全部のコマンドが害の無いものか読み取りの curl だと分かれば、終わりの位置を返す"""
+    n, base = len(cmd), len(ctl)
+    piped = joined = False  # パイプの受け側か / && や | の続きか
+    while True:
+        while i < n and (cmd[i] in " \t" or cmd.startswith("\\\n", i)):
+            i += 1 if cmd[i] in " \t" else 2
+        if i >= n:
+            if nested or len(ctl) != base:
+                raise Bad()
+            return i
+        c = cmd[i]
+        if c == "#":
+            j = cmd.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if c == ")":
+            if not nested or len(ctl) != base:
+                raise Bad()
+            return i + 1
+        if c in "\n;":
+            if cmd.startswith(";;", i):
+                raise Bad()
+            if c == ";" or not joined:
+                piped = joined = False
+            i += 1
+            continue
+        if c in "&|":
+            two = cmd[i:i + 2]
+            piped = c == "|" and two != "||"
+            joined = piped or two in ("&&", "||")
+            i += 2 if two in ("&&", "||", "|&") else 1
+            continue
+        joined = False
+        if c == "(":
+            i = script(i + 1, True)
+            continue
+        m = re.compile(r"(do|time|\{|\}|done)(?=[\s;|&)]|$)").match(cmd, i)
+        if m:
+            k = m.group(1)
+            i = m.end()
+            if k == "{":
+                ctl.append(k)
+            elif k in ("done", "}"):
+                if len(ctl) <= base or ctl.pop() != ("for" if k == "done" else "{"):
+                    raise Bad()
+                i, words, _ = split(i, loose=True)
+                if words:
+                    raise Bad()
+            continue
+        m = re.compile(r"([A-Za-z_]\w*)[ \t]*\(\)[ \t\n]*\{(?=\s)").match(cmd, i)
+        if m:  # 関数の中身も同じ走査で見る。既にあるコマンドの名前は上書きさせない
+            if nested or len(ctl) or m.group(1) in PLAIN or m.group(1) == "curl":
+                raise Bad()
+            funcs.add(m.group(1))
+            ctl.append("{")
+            i = m.end()
+            continue
+        m = re.compile(r"for[ \t]+([A-Za-z_]\w*)[ \t]+in(?=[ \t])").match(cmd, i)
+        if m:
+            i, words, redirects = split(m.end(), loose=True)
+            if redirects or not words:
+                raise Bad()
+            for w in words:
+                t = lit(w)
+                # 引用符の外のグロブ・波括弧は、別の値に広がる
+                plain = t is not None and not any(re.search(r"[*?\[\]{}~]", x) for _, x, q in w if not q)
+                note(m.group(1), t if plain else None)
+            ctl.append("for")
+            continue
+        start, names = i, []
+        while True:
+            m = re.compile(r"([A-Za-z_]\w*)(\+?)=").match(cmd, i)
+            if not m:
+                break
+            i = m.end()
+            if cmd.startswith("(", i):  # 配列は認めない（zsh の functions=(jq sh) は、jq という関数を作る）
+                raise Bad()
+            else:
+                i, words, redirects = split(i, one=True, loose=True)
+                if redirects or len(words) > 1:
+                    raise Bad()
+                v = lit(words[0]) if words else ""
+                note(m.group(1), None if m.group(2) or (v or "").startswith("~") else v)
+            names.append(m.group(1))
+            while cmd[i:i + 1] in (" ", "\t"):
+                i += 1
+        if names and (i >= n or cmd[i] in "\n;&|)"):
+            continue
+        if names:  # そのコマンドだけに効く代入（XDG_CONFIG_HOME=… curl は、別の .curlrc を読ませる）
+            raise Bad()
+        first = i
+        i, words, redirects = split(first, loose=True)
+        if not words or any(k != "lit" or q for k, _, q in words[0]):
+            raise Bad()
+        # 引用符の外の波括弧は、読んだのとは別の引数に広がる
+        if any(k == "lit" and not q and t in "{}" for w in words + redirects for k, t, q in w if t):
+            raise Bad()
+        name = lit(words[0])
+        if name == "curl":
+            # パイプの受け側の curl は外さない（標準入力に渡されたものを見落とさない）
+            if piped:
+                raise Bad()
+            i, words, redirects = split(first + 4)
+            curls.append((start, i, words, redirects))
+        elif name in funcs:
+            if piped:
+                raise Bad()
+        elif not harmless(name, words[1:]):
+            raise Bad()
+
+
+def main():
+    # .curlrc / CURL_HOME は、引数に見えない送信を curl に足せる
+    # メソッドの上書き（X-HTTP-Method-Override / $httpMethod）は、GET のまま書き込みにできる
+    if "<<" in cmd or "`" in re.sub(r"'[^']*'", "", cmd) or CONFIG.search(cmd) or \
+            CONFIG.search(re.sub(r"[\"'\\]", "", cmd)) or \
+            re.search(r"(?i)curlrc|curl_home|/dev/(?:tcp|udp)/|method-override|httpmethod", cmd):
+        return
+    try:
+        script(0)
+        for _, _, words, redirects in curls:
+            read_only(words, redirects)
+        data_file(outputs)
+    except Bad:
+        return
+    if not curls:
+        return
+    out, prev = "", 0
+    for a, b, *_ in sorted(curls):
+        out += cmd[prev:a] + ": "
+        prev = b
+    signal.setitimer(signal.ITIMER_REAL, 0)  # 書き出しの途中で切れた文字列を渡さない
+    sys.stdout.write(out + cmd[prev:])
+
+
+main()
+PYEOF
+}
+
+COMMAND_ORIG="${COMMAND}"
+case "${COMMAND}" in
+  *curl*.googleapis.com/*)
+    _ro_rest=$(strip_read_only_curl "${COMMAND}" || true)
+    if [ -n "${_ro_rest}" ]; then COMMAND="${_ro_rest}"; fi
+    ;;
+esac
 
 # --- Phase 0.5: 外部接触ガード（auto モードで外れる人間チェックを ask に引き上げる）---
 # allowlist 通過後・safe-command 判定より前に走らせ、egress を含む危険系は safe 扱いさせない。
@@ -762,8 +1302,9 @@ fi
 #     誤検知せず、従来どおり safe command として allow される。
 #     `$(curl ...)` 等のコマンド置換経由は本判定では捕捉しない（既知の制限）。
 ALLOW='{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"safe command"}}'
+# 読み取りの curl を外した後でも、safe command として自動許可する側には倒さない（元のコマンドで見る）。
 HAS_NETCMD=0
-if echo "$COMMAND" | grep -qiE '(^|[|;&])[[:space:]]*([[:alpha:]_][[:alnum:]_]*=[^[:space:]]*[[:space:]]+)*(curl|wget|nc|netcat|ssh|scp)([[:space:]]|$)'; then
+if echo "$COMMAND_ORIG" | grep -qiE '(^|[|;&])[[:space:]]*([[:alpha:]_][[:alnum:]_]*=[^[:space:]]*[[:space:]]+)*(curl|wget|nc|netcat|ssh|scp)([[:space:]]|$)'; then
   HAS_NETCMD=1
 fi
 
@@ -854,8 +1395,35 @@ fi
 # Claude Code のセッション scratchpad（/private/tmp/claude-<uid>/... ）はパスに /tmp/ を
 # 含むため、成果物をそこへ落とすだけの `curl -o <scratchpad>/x` まで巻き込む。
 # 判定前に scratchpad のパスだけ落とし、それ以外の一時ファイル経由だけを見る。
-COMMAND_NOSCRATCH=$(printf '%s' "$COMMAND" | sed -E 's#(/private)?/tmp/claude-[0-9]+/[^[:space:]]*##g')
-if echo "$COMMAND_NOSCRATCH" | grep -qiE '/tmp/' && echo "$COMMAND" | grep -qiE '(curl|wget)'; then
+# 保存先（-o / --output / リダイレクト）と、作るだけ・消すだけ（mkdir -p / rm -f）の /tmp も落とす。
+# `<>` は読み取りにもなるので落とさない。-o を落とすのは、コマンドの位置にある curl の引数だけ
+# （`strings -o /tmp/x` は読み取り、`xargs -o /tmp/x` は実行になる）。
+# そこからは何も送られない。保存したものを後で読む形は、読む側の /tmp が残るので確認に回る。
+_TMP_PATH="[\"']?(/private)?/tmp/[^[:space:];|&\"'()<>]*[\"']?"
+COMMAND_NOSCRATCH=$(printf '%s' "$COMMAND" | sed -E \
+  -e 's#(/private)?/tmp/claude-[0-9]+/[^[:space:]]*##g' \
+  -e "s#((^|[;|&(]|(^|[[:space:]])(do|then|else)[[:space:]])[[:space:]]*curl[[:space:]](([^;|&\"'()]|\"[^\"]*\"|'[^']*')*[[:space:]])?)(-[sSfLgGvN46]*o|--output)[[:space:]=]*${_TMP_PATH}#\\1 #g" \
+  -e "s#(^|[^<])>[>|!]?[[:space:]]*${_TMP_PATH}#\\1 #g" \
+  -e "s#(^|[[:space:];&|])(mkdir -p|rm -r?f)[[:space:]]+${_TMP_PATH}#\\1 #g")
+# `> /tmp/a; cd /tmp; …$(cat a)` のように移動してから読む形は、末尾に / の無い /tmp と、
+# 先頭に / の無い tmp/（`cd /; cat tmp/a`）で見つける
+if echo "$COMMAND" | grep -qiE '/tmp/' && echo "$COMMAND_NOSCRATCH" | grep -qiE '/tmp(/|[^[:alnum:]_.-]|$)|(^|[^[:alnum:]_.-])tmp/' && echo "$COMMAND" | grep -qiE '(curl|wget|(^|[^[:alnum:]_-])(nc|ncat|netcat)[[:space:]])'; then
+  block_ask "net-tmpfile" "⚠️ 一時ファイル経由のネットワーク送信パターンを検出。${HINT}"
+fi
+# 保存先の /tmp を見逃すのは、コマンド全体が curl / wget / mkdir / rm だけで、変数・グロブ・置換が無いときに限る。
+# `$_` や `/tm?/x` のように、/tmp と書かずに保存したものを読む・実行する形があるため。
+# scratchpad のパスを落とす前の文字列で見る（落とすと、続けて書いた `;sh<…` まで消える）。
+# grep -q は途中で読み終わり、長いコマンドでは pipefail で「無かった」になるので -c を使う。
+tmp_save_only() {
+  _so=$(printf '%s\n' "$COMMAND" | sed -E \
+    -e "s#(^|[[:space:]=])('[^']*'|\"[^\"\$\`\\\\]*\")#\\1@Q@#g" \
+    -e 's#[0-9]*>&[0-9]([[:space:];|]|$)#\1#g')
+  if printf '%s\n' "$_so" | grep -cE "[]\"'\$\`(){}<*?~\\[]|@Q@[^[:space:];|&]" >/dev/null; then return 1; fi
+  if printf '%s\n' "$_so" | tr ';|&' '\n\n\n' | grep -cvE '^[[:space:]]*((curl|wget|mkdir|rm)([[:space:]].*)?)?$' >/dev/null; then return 1; fi
+  return 0
+}
+if printf '%s' "$COMMAND" | sed -E 's#(/private)?/tmp/claude-[0-9]+/[^[:space:]]*##g' | grep -qiE '/tmp/' \
+  && echo "$COMMAND" | grep -qiE '(curl|wget)' && ! tmp_save_only; then
   block_ask "net-tmpfile" "⚠️ 一時ファイル経由のネットワーク送信パターンを検出。${HINT}"
 fi
 
