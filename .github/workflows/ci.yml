@@ -75,6 +75,9 @@ jobs:
       - name: claude-effort-default tests
         run: bash claude/scripts/tests/claude-effort-default.test.sh
 
+      - name: awake tests
+        run: bash claude/scripts/tests/awake.test.sh
+
       - name: equalize-panes tests
         run: bash terminal/herdr/tests/equalize-panes.test.sh
 
@@ -120,6 +123,9 @@ jobs:
 
       - name: claude-effort-default tests
         run: /bin/bash claude/scripts/tests/claude-effort-default.test.sh
+
+      - name: awake tests
+        run: /bin/bash claude/scripts/tests/awake.test.sh
 
       - name: equalize-panes tests
         run: /bin/bash terminal/herdr/tests/equalize-panes.test.sh

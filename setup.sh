@@ -200,6 +200,9 @@ for script in "$DOTFILES_DIR/claude/scripts/"*.sh "$DOTFILES_DIR/claude/scripts/
     [ -f "$script" ] && backup_and_link "$script" "$HOME/.claude/scripts/$(basename "$script")"
 done
 
+# awake は手で打つコマンドなので、PATH の通った ~/.local/bin にも置く（見張りは launchd/ のジョブ）
+backup_and_link "$DOTFILES_DIR/claude/scripts/awake.sh" "$HOME/.local/bin/awake"
+
 # --- Codex CLI (hooks: WezTerm タブに Codex の稼働状態を出す) ---
 # Codex は Claude と同じ wezterm-status.sh を WEZTERM_STATUS_AGENT=codex で呼ぶ。
 # 反映には Codex 側で `/hooks` から trust し直す必要がある（Codex はハッシュ trust）。
@@ -377,3 +380,4 @@ echo " 11. Claude Code settings.local.json は手動で設定（許可ルール�
 echo " 12. 対人送信ガードの許可リスト（任意。設定しなければ Slack メンションは全部ブロック）:"
 echo "     cp claude/outbound-allowlist.env.sample ~/.claude/outbound-allowlist.env  # 実値を書く"
 echo " 13. gog は brew で入れない。Developer ID 署名版を ~/.local/bin/gog に置く（Brewfile の gogcli のコメント参照）"
+echo " 14. awake（画面を消したまま眠らせない）の sudo 登録: awake setup"

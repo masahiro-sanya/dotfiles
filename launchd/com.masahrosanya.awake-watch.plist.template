@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.masahrosanya.awake-watch</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>-c</string>
+		<!-- awake.sh が作業ツリーから消えていても（古いブランチへの切り替え等）、スリープ無効のまま残さない。
+		     その場合はここで直接戻す。XML の特殊文字（アンパサンド・不等号）は使わない -->
+		<string>s="__DOTFILES_DIR__/claude/scripts/awake.sh"; if [ -f "${s}" ]; then exec /bin/bash "${s}" tick; fi; f="__HOME__/.local/state/awake/state"; if [ -f "${f}" ]; then if sudo -k -n /usr/bin/pmset -a disablesleep 0; then rm -f "${f}"; fi; fi</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>900</integer>
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>StandardErrorPath</key>
+	<string>/dev/null</string>
+</dict>
+</plist>
