@@ -74,7 +74,8 @@ while IFS= read -r f; do
             fi
             ;;
         launchd/*.plist.template)
-            if ! git show ":${f}" | python3 -c 'import plistlib,sys; plistlib.load(sys.stdin.buffer)' >/dev/null 2>&1; then
+            # パイプは seek できないので、load でなく全部読んでから loads に渡す
+            if ! git show ":${f}" | python3 -c 'import plistlib,sys; plistlib.loads(sys.stdin.buffer.read())' >/dev/null 2>&1; then
                 err "${f} が plist として読めません"
             fi
             ;;
