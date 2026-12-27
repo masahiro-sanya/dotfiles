@@ -941,10 +941,20 @@ fi
 # pnpm と、`--dry-run2>&1`（2 までがフラグ名になる）は対象にしない。
 # 置き換えるのは、コマンドの先頭にあって、--dry-run の直後でコマンドが終わる npm だけ。
 # 後ろに引数を足せる形（xargs・行の継続・`&>` の後ろ）と、npm を別物にできる形（alias・関数）は数える。
-# 最後の npm より前に引用符や \ があるとき（文字列の中の npm を、消したり足したりしてから実行する形）も数える。
+# 最後の npm ci / install / i より前に引用符や \ があるとき（文字列の中の npm を、書き換えてから実行する形）も数える。
+#
+# `npm ci` も数えない（2026-12-27 にユーザーが決めた）。package-lock.json に書かれたものを入れ直すだけで、
+# 新しい名前は増えない。ただし、同じコマンドの中で lock や取得先を変えてから入れる形（git clone・cp・
+# export など）は数える。変え方は数え上げきれないので、npm ci より前に並べてよいもののほうを決めておく。
+# 付けてよいのは下の式に並べたフラグと、捨てるだけの出力先だけ。
 PKG_TARGETS="${SCAN_TARGETS}"
 _BG_CONT=$'\\\n'
-case "${COMMAND%npm*}" in
+_BG_NPM_LAST='^(.*)npm[[:blank:]]+(ci|install|i)'
+_BG_NPM_BEFORE=""
+case "${COMMAND}" in
+  *npm*) if [[ "${COMMAND}" =~ ${_BG_NPM_LAST} ]]; then _BG_NPM_BEFORE="${BASH_REMATCH[1]}"; fi ;;
+esac
+case "${_BG_NPM_BEFORE}" in
   *[\'\"\`\\]*|*'<<'*) _BG_NPM_HEAD=0 ;;
   *) _BG_NPM_HEAD=1 ;;
 esac
@@ -954,8 +964,18 @@ case "${_BG_NPM_HEAD}${SCAN_TARGETS}" in
   *)
     # 空白とタブだけを区切りと読む（[[:space:]] は CR などにも合うが、シェルはそれを語の一部にする）
     _BG_NPM_DRY='s/(^|[;&|(])([[:blank:]]*)npm[[:blank:]]+(ci|install|i)[[:blank:]]+--dry-run([[:blank:]]+2>&1)?[[:blank:]]*(;|\||&&|$)/\1\2npm --dry-run \5/g'
+    _BG_NPM_CI='s/(^|[;&|(])([[:blank:]]*)npm[[:blank:]]+ci([[:blank:]]+(--ignore-scripts|--no-audit|--no-fund|--prefer-offline|--legacy-peer-deps|--silent|>[[:blank:]]*\/dev\/null|2>[[:blank:]]*\/dev\/null|2>&1))*[[:blank:]]*(;|\|\||\|[[:blank:]]*(tail|head|grep|rg|cat)[[:blank:]]|&&|$)/\1\2npm --ci \5/g'
+    # npm ci より前のコマンドを 1 行ずつに分け、並べてよいもの以外が残れば npm ci も数える
+    # （引数しだいでファイルを書けるもの = git log / diff の --output、npm run env、npm audit fix などは入れない）
+    _BG_NPM_OK='^[[:blank:]]*((cd|ls|pwd|echo|tail|head|true|npm[[:blank:]]+(ci|ls)|git[[:blank:]]+status)([[:blank:]]+([^][<>{}$]|\$[[:alpha:]_])*)?|npm[[:blank:]]+(-v|--version)[[:blank:]]*|rm([[:blank:]]+(-[rRfv]+|([^][<>{}$[:blank:]]*\/)?node_modules\/?))+[[:blank:]]*)?$'
+    if printf '%s\n' "${_BG_NPM_BEFORE}" \
+        | sed -E -e 's/[12]?>[[:blank:]]*\/dev\/null([[:blank:];|&)]|$)/ \1/g' -e 's/[[:blank:]]2>&1([[:blank:];|&)]|$)/ \1/g' \
+        | tr ';|&(' '\n\n\n\n' | grep -vE "${_BG_NPM_OK}" >/dev/null; then
+      _BG_NPM_CI=""
+    fi
     # 同じ式を 2 回当てる（1 回目が区切りを食うので、続けて並んだ 2 つ目を拾えない）
-    PKG_TARGETS=$(printf '%s\n' "${SCAN_TARGETS}" | sed -E -e "${_BG_NPM_DRY}" -e "${_BG_NPM_DRY}")
+    PKG_TARGETS=$(printf '%s\n' "${SCAN_TARGETS}" \
+      | sed -E -e "${_BG_NPM_DRY}" -e "${_BG_NPM_DRY}" -e "${_BG_NPM_CI}" -e "${_BG_NPM_CI}")
     ;;
 esac
 HAS_PKG_INSTALL=0
