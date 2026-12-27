@@ -56,7 +56,7 @@ description: 発信ガード（guard-outbound-comms.sh）か外向きコマン�
 
 ## 外向き・導入系のコマンドを止められたとき（bash-guard.sh）
 
-- 止める対象: 非信頼 org への `git push` / `gh api` 変更系、`gh gist`、パッケージインストール、認証情報・エンコード・一時ファイルを絡めた外部送信、ローカル HTTP サーバー起動、sandbox 無効化中や WebFetch 直後の外向きコマンド
+- 止める対象: 非信頼 org への `git push` / `gh api` 変更系、`gh gist`、パッケージインストール（自分たちのリポの `npm ci` は除く）、認証情報・エンコード・一時ファイルを絡めた外部送信、ローカル HTTP サーバー起動、sandbox 無効化中や WebFetch 直後の外向きコマンド
 - Claude Code では確認画面が出て、通すかはユーザーが決める。`bash-guard-ok` は効かないので作らない
 - 確認画面に切り替えていない呼び出し元（`CLAUDE_GUARD_DECISION=ask` を付けずに呼ぶもの）では exit 2 で止まる。**ユーザーの承認を得たときだけ** `touch ~/.claude/bash-guard-ok`（10分有効・1回で消費）を実行してやり直す
 - 対人送信の `outbound-ok` とは別マーカーで、互いに解除しない
