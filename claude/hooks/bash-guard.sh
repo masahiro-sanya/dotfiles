@@ -936,8 +936,30 @@ fi
 # 93% がインストール済み dev tool の実行だったため常時 ask から外した。未インストール
 # パッケージを実際に取得しうる状況（sandbox-off / WebFetch 直後）は Phase 0.5 の egress
 # verb 側で ask し、sandbox 内の registry 取得は network.allowedDomains が遮る（間接ゲート）。
+# `npm ci --dry-run` は何も入れないので数えない。値（=false）や打ち消しが続く形は数える。
+# 自リポの package.json の postinstall 等は動くが、確認なしで通している `npm run` と同じ範囲（依存のものは動かない）。
+# pnpm と、`--dry-run2>&1`（2 までがフラグ名になる）は対象にしない。
+# 置き換えるのは、コマンドの先頭にあって、--dry-run の直後でコマンドが終わる npm だけ。
+# 後ろに引数を足せる形（xargs・行の継続・`&>` の後ろ）と、npm を別物にできる形（alias・関数）は数える。
+# 最後の npm より前に引用符や \ があるとき（文字列の中の npm を、消したり足したりしてから実行する形）も数える。
+PKG_TARGETS="${SCAN_TARGETS}"
+_BG_CONT=$'\\\n'
+case "${COMMAND%npm*}" in
+  *[\'\"\`\\]*|*'<<'*) _BG_NPM_HEAD=0 ;;
+  *) _BG_NPM_HEAD=1 ;;
+esac
+case "${_BG_NPM_HEAD}${SCAN_TARGETS}" in
+  0*) ;;
+  *xargs*|*parallel*|*eval*|*alias*|*function[[:space:]]*|*'functions['*|*npm*'('*')'*|*no-dry-run*|*"${_BG_CONT}"*) ;;
+  *)
+    # 空白とタブだけを区切りと読む（[[:space:]] は CR などにも合うが、シェルはそれを語の一部にする）
+    _BG_NPM_DRY='s/(^|[;&|(])([[:blank:]]*)npm[[:blank:]]+(ci|install|i)[[:blank:]]+--dry-run([[:blank:]]+2>&1)?[[:blank:]]*(;|\||&&|$)/\1\2npm --dry-run \5/g'
+    # 同じ式を 2 回当てる（1 回目が区切りを食うので、続けて並んだ 2 つ目を拾えない）
+    PKG_TARGETS=$(printf '%s\n' "${SCAN_TARGETS}" | sed -E -e "${_BG_NPM_DRY}" -e "${_BG_NPM_DRY}")
+    ;;
+esac
 HAS_PKG_INSTALL=0
-if printf '%s' "$SCAN_TARGETS" | grep -qiE '(^|[|;&])[[:space:]]*'"${_BG_PRE}"'(npm\s+(install|i|ci|add)|npx\s+(-[^[:space:]]+\s+)*(-y|--yes|-p|--package)\b|yarn\s+(install|add|i)|pnpm\s+(install|add|i)|bun\s+(install|add|i)|pip3?\s+install|python[0-9.]*\s+(-[^[:space:]]+\s+)*-m\s+pip3?\s+install|uv\s+(pip\s+install|add|tool\s+install)|pipx\s+install|(pnpm|yarn)\s+dlx|([^[:space:]|;&]*/)?brew\s+(install|reinstall|upgrade|tap))\b'; then
+if printf '%s' "$PKG_TARGETS" | grep -qiE '(^|[|;&])[[:space:]]*'"${_BG_PRE}"'(npm\s+(install|i|ci|add)|npx\s+(-[^[:space:]]+\s+)*(-y|--yes|-p|--package)\b|yarn\s+(install|add|i)|pnpm\s+(install|add|i)|bun\s+(install|add|i)|pip3?\s+install|python[0-9.]*\s+(-[^[:space:]]+\s+)*-m\s+pip3?\s+install|uv\s+(pip\s+install|add|tool\s+install)|pipx\s+install|(pnpm|yarn)\s+dlx|([^[:space:]|;&]*/)?brew\s+(install|reinstall|upgrade|tap))\b'; then
   HAS_PKG_INSTALL=1
 fi
 
@@ -1382,7 +1404,89 @@ fi
 
 # ネットワーク + 認証情報パターン → ユーザーに確認
 CRED='(\.env|token\.json|client_secret|api_key|credential|\.pem|\.key)'
-if echo "$COMMAND" | grep -qiE "$CRED"; then
+# jq の `select(.key|…)` `[.key,…]` と JS の Object.keys( は、鍵ファイルではないので落としてから見る。
+# jq で落とすのは、jq に渡した式（フラグの直後の '…'）の中だけ。式の中の文字列（"…"）は残す
+# （`jq -rn '"cat server(.key)*"' | zsh` のように、文字列はそのまま出力されて実行されうる）。
+# 引用符の外の `(.key` は zsh のグロブ（`server(.key)`）になりうるので落とさない。
+# 先頭から読み、読めない書き方（"$( )"・ヒアドキュメントなど）に当たったら、そこから後ろは落とさない。
+# jq を別物にできる形（関数・alias・PATH）があるときと、長すぎるコマンドは、何も落とさない。
+jq_keys_dropped() {
+  python3 -I - "$1" <<'PYEOF' 2>/dev/null
+import re, signal, sys
+signal.setitimer(signal.ITIMER_REAL, 0.5)
+cmd = sys.argv[1]
+TOKEN = re.compile(r""">\||\\[\s\S]|'[^']*'|"(?:[^"\\$`]|\\[\s\S]|\$(?!\())*"|[^\\'"`#<]|<(?!<)|(?<=[^\s;|&(])\#""")
+KEY = re.compile(r"(?<=[(|[])\.key(?![\w.-])")
+JQ = re.compile(r"\s*(?:(?:do|then|else)\s+)?jq(?:\s+(?:-[rncesSCMajR]+|--(?:raw-output|compact-output|null-input|slurp|sort-keys|tab)))*\s+")
+
+
+def drop(prog):
+    """式の .key だけを落とす。文字列の中は残し、その中の \\( … ) は式として見る"""
+    if "#" in prog:  # コメントの中の " で、文字列の範囲を読み違える
+        return prog
+    out, depth, text, i = [], [], False, 0
+    while i < len(prog):
+        c = prog[i]
+        if text:
+            if c == "\\":
+                if prog[i + 1:i + 2] == "(":
+                    depth.append(0)
+                    text = False
+                out.append(prog[i:i + 2])
+                i += 2
+                continue
+            text = c != '"'
+        elif c == '"':
+            text = True
+        elif c == "(" and depth:
+            depth[-1] += 1
+        elif c == ")" and depth:
+            if depth[-1]:
+                depth[-1] -= 1
+            else:
+                depth.pop()
+                text = True
+        elif c == ".":
+            m = KEY.match(prog, i)
+            if m:
+                i = m.end()
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+out, seg, i = [], "", 0
+if re.search(r"jq\s*\(|function\s|functions\[|alias|PATH", cmd):
+    i = len(cmd)
+    out.append(cmd)
+while i < len(cmd):
+    m = TOKEN.match(cmd, i)
+    if not m or (cmd[i] in "'\"" and cmd[i - 1:i] == "$"):
+        break
+    x = m.group(0)
+    out.append(drop(x) if x[0] == "'" and JQ.fullmatch(seg) else x)
+    # `>& jq` `&> jq` の jq は出力先の名前、`$(…) jq` の jq は引数なので、コマンドの先頭と数えない
+    if x == ")" or (x == "&" and (seg.rstrip()[-1:] in ("<", ">") or cmd[m.end():m.end() + 1] == ">")):
+        seg = ")"
+    else:
+        seg = "" if x in tuple(";|&(\n") else seg + x
+    i = m.end()
+signal.setitimer(signal.ITIMER_REAL, 0)  # 書き出しの途中で切れた文字列を渡さない
+sys.stdout.write("".join(out) + cmd[i:])
+PYEOF
+}
+CRED_TARGET="${COMMAND}"
+case "${COMMAND}" in
+  *jq*.key*)
+    if [ "${#COMMAND}" -le 100000 ]; then
+      _jq_rest=$(jq_keys_dropped "${COMMAND}" || true)
+      if [ -n "${_jq_rest}" ]; then CRED_TARGET="${_jq_rest}"; fi
+    fi
+    ;;
+esac
+CRED_TARGET=$(printf '%s\n' "${CRED_TARGET}" | sed -E -e 's/Object\.keys\(//g')
+if printf '%s\n' "$CRED_TARGET" | grep -ciE "$CRED" >/dev/null; then
   block_ask "net-credential" "⚠️ ネットワーク送信と認証情報アクセス(.env / token.json / *.pem 等)の組み合わせを検出。認証情報の外部送信になり得ます。${HINT}"
 fi
 
